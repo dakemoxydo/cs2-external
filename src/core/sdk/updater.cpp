@@ -1,5 +1,7 @@
 #include "updater.h"
+#include <chrono>
 #include <mutex>
+#include <stop_token>
 #include <thread>
 #include <vector>
 
@@ -12,38 +14,52 @@ struct OffsetUpdateJobState {
 
 namespace {
 
+enum class JobKind { Load, ForceUpdate, Reload };
+
 std::mutex g_loaderMutex;
 std::mutex g_startMutex;
 std::mutex g_jobsMutex;
 struct ActiveJob {
   std::shared_ptr<OffsetUpdateJobState> state;
   std::jthread thread;
+  JobKind kind;
 };
 std::vector<ActiveJob> g_jobs;
 
 template <typename Fn>
-OffsetUpdateJob StartJob(Fn &&fn) {
+OffsetUpdateJob StartJob(JobKind kind, Fn &&fn) {
   std::lock_guard<std::mutex> startLock(g_startMutex);
   {
     std::lock_guard<std::mutex> lock(g_jobsMutex);
     for (auto it = g_jobs.begin(); it != g_jobs.end();) {
       if (it->state->ready.load(std::memory_order_acquire)) {
         it = g_jobs.erase(it);
-      } else {
+      } else if (it->kind == kind) {
         // Offset generations must be applied in order; coalesce duplicate
-        // requests instead of accumulating blocked worker threads.
+        // requests of the same kind instead of accumulating blocked workers.
+        // Different kinds (e.g. a forced refresh during a load) still get
+        // their own worker so a user-initiated force is never silently
+        // downgraded into a cache load result.
         return OffsetUpdateJob(it->state);
+      } else {
+        ++it;
       }
     }
   }
   auto state = std::make_shared<OffsetUpdateJobState>();
-  std::jthread worker([state, task = std::forward<Fn>(fn)]() mutable {
+  std::jthread worker([state, task = std::forward<Fn>(fn)](
+                          std::stop_token stopToken) mutable {
     bool success = false;
     {
       std::lock_guard<std::mutex> lock(g_loaderMutex);
+      if (stopToken.stop_requested()) {
+        state->success.store(false, std::memory_order_release);
+        state->ready.store(true, std::memory_order_release);
+        return;
+      }
       try {
         static OffsetLoader loader;
-        success = task(loader);
+        success = task(loader, stopToken);
       } catch (...) {
         success = false;
       }
@@ -53,7 +69,7 @@ OffsetUpdateJob StartJob(Fn &&fn) {
   });
   {
     std::lock_guard<std::mutex> lock(g_jobsMutex);
-    g_jobs.push_back({state, std::move(worker)});
+    g_jobs.push_back({state, std::move(worker), kind});
   }
   return OffsetUpdateJob(state);
 }
@@ -76,16 +92,24 @@ bool OffsetUpdateJob::Succeeded() const {
 }
 
 OffsetUpdateJob Updater::UpdateOffsets() {
-  return StartJob([](OffsetLoader &loader) { return loader.LoadOffsets(); });
+  return StartJob(JobKind::Load,
+                  [](OffsetLoader &loader, const std::stop_token &stopToken) {
+                    return loader.LoadOffsets(stopToken);
+                  });
 }
 
 OffsetUpdateJob Updater::ForceUpdateOffsets() {
-  return StartJob(
-      [](OffsetLoader &loader) { return loader.ForceUpdateFromGitHub(); });
+  return StartJob(JobKind::ForceUpdate,
+                  [](OffsetLoader &loader, const std::stop_token &stopToken) {
+                    return loader.ForceUpdateFromGitHub(stopToken);
+                  });
 }
 
 OffsetUpdateJob Updater::ReloadOffsets() {
-  return StartJob([](OffsetLoader &loader) { return loader.ReloadOffsets(); });
+  return StartJob(JobKind::Reload,
+                  [](OffsetLoader &loader, const std::stop_token &) {
+                    return loader.ReloadOffsets();
+                  });
 }
 
 void Updater::Shutdown() {

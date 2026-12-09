@@ -17,8 +17,11 @@ Update this file whenever any of the following change:
 cs2overlay/
 |-- CMakeLists.txt
 |-- Structure.md
+|-- README.md
 |-- build.bat
-|-- imgui.ini
+|-- .editorconfig
+|-- .gitignore
+|-- .gitmodules
 |-- assets/
 |   `-- models/
 |       |-- tm_phoenix.glb
@@ -28,12 +31,20 @@ cs2overlay/
 |   `-- Release/
 |       |-- cs2overlay.exe
 |       |-- cs2overlay.log
+|       |-- imgui.ini
 |       |-- cache_offsets/
-|       `-- ...
+|       |   `-- generation-*/
+|       |       `-- offsets.json, client_dll.json
+|       `-- configs/
 |-- external/
 |   `-- imgui/
 |-- scripts/
 |   `-- mutate_signature.ps1
+|-- tests/
+|   |-- CMakeLists.txt
+|   |-- frame_presentation_tests.cpp
+|   |-- game_state_store_tests.cpp
+|   `-- offset_parser_tests.cpp
 `-- src/
     |-- main.cpp
     |-- config/
@@ -41,16 +52,18 @@ cs2overlay/
     |   |-- config_manager.h
     |   `-- settings.h
     |-- core/
+    |   |-- constants.h
     |   |-- application/
     |   |   |-- app_state.h
     |   |   |-- application.cpp
     |   |   `-- application.h
     |   |-- game/
-    |   |   |-- entity_list.h
     |   |   |-- game_manager.cpp
     |   |   |-- game_manager.h
     |   |   |-- game_manager_getters.cpp
-    |   |   |-- local_player.h
+    |   |   |-- game_snapshot.h
+    |   |   |-- game_state_store.cpp
+    |   |   |-- game_state_store.h
     |   |   |-- visibility_manager.cpp
     |   |   `-- visibility_manager.h
     |   |-- math/
@@ -67,6 +80,8 @@ cs2overlay/
     |   |   |-- process.h
     |   |   |-- stealth.cpp
     |   |   `-- stealth.h
+    |   |-- utils/
+    |   |   `-- frame_pacer.h
     |   `-- sdk/
     |       |-- entity.h
     |       |-- entity_classes.h
@@ -84,19 +99,50 @@ cs2overlay/
     |       |-- updater.cpp
     |       `-- updater.h
     |-- features/
-    |   |-- aimbot/
-    |   |-- bomb/
-    |   |-- chams/
-    |   |-- debug_overlay/
-    |   |-- esp/
     |   |-- feature_base.h
+    |   |-- feature_frame.h
     |   |-- feature_manager.cpp
     |   |-- feature_manager.h
+    |   |-- aimbot/
+    |   |   |-- aimbot.cpp
+    |   |   |-- aimbot.h
+    |   |   `-- aimbot_config.h
+    |   |-- bomb/
+    |   |   |-- bomb.cpp
+    |   |   |-- bomb.h
+    |   |   `-- bomb_config.h
+    |   |-- chams/
+    |   |   |-- chams.cpp
+    |   |   |-- chams.h
+    |   |   `-- chams_config.h
+    |   |-- debug_overlay/
+    |   |   |-- debug_overlay.cpp
+    |   |   |-- debug_overlay.h
+    |   |   `-- debug_overlay_config.h
+    |   |-- esp/
+    |   |   |-- esp.cpp
+    |   |   |-- esp.h
+    |   |   `-- esp_config.h
     |   |-- misc/
+    |   |   |-- misc.cpp
+    |   |   |-- misc.h
+    |   |   `-- misc_config.h
     |   |-- radar/
+    |   |   |-- radar.cpp
+    |   |   |-- radar.h
+    |   |   `-- radar_config.h
     |   |-- rcs/
+    |   |   |-- rcs.cpp
+    |   |   |-- rcs.h
+    |   |   `-- rcs_config.h
     |   |-- sound_esp/
+    |   |   |-- sound_esp.cpp
+    |   |   |-- sound_esp.h
+    |   |   `-- sound_esp_config.h
     |   `-- triggerbot/
+    |       |-- triggerbot.cpp
+    |       |-- triggerbot.h
+    |       `-- triggerbot_config.h
     |-- input/
     |   |-- input_manager.cpp
     |   |-- input_manager.h
@@ -118,12 +164,15 @@ cs2overlay/
     |   |   |-- tab_settings.h
     |   |   |-- tab_visuals.cpp
     |   |   |-- tab_visuals.h
+    |   |   |-- tab_world.cpp
+    |   |   |-- tab_world.h
     |   |   |-- ui_components.cpp
     |   |   `-- ui_components.h
     |   |-- overlay/
     |   |   |-- overlay.cpp
     |   |   `-- overlay.h
     |   `-- renderer/
+    |       |-- frame_presentation.h
     |       |-- imgui_manager.cpp
     |       |-- imgui_manager.h
     |       |-- renderer.cpp
@@ -131,9 +180,7 @@ cs2overlay/
     `-- utils/
         |-- logger.cpp
         |-- logger.h
-        |-- math.h
-        |-- string_utils.h
-        `-- timer.h
+        `-- string_utils.h
 ```
 
 ## 2. Entry Points
@@ -179,12 +226,23 @@ Rules:
 - feature `Update(frame)` is render-thread logic
 - feature `Update(frame)` and `Render(frame, drawList)` consume the same
   `FeatureFrame`; features must not reload game or config state independently
+- frame pacing uses `Core::FramePacer` (`core/utils/frame_pacer.h`):
+  high-resolution waitable timer plus 1ms system timer resolution; frames that
+  overrun their budget yield instead of sleeping an extra scheduler tick
+- the swap chain is a two-buffer blt-model for the layered overlay:
+  `DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH`, `BufferCount = 2`, and
+  `DXGI_SWAP_EFFECT_DISCARD`; there is no `SetMaximumFrameLatency` or
+  `Renderer::WaitForFrameLatency()` call
+- device loss and failed presents are detected through `FAILED(result)` on
+  `Present` and logged by `Renderer::EndFrame()`; `Application::RenderLoop`
+  calls `RecoverRendering()` when `EndFrame()` fails. `EndFrame()` presents
+  through `FramePresentation::ShouldPresent()` and can skip a frame when
+  neither drawing nor a pending clear is set
 
 ### Memory Thread
 
 Owned by:
-- the lambda in `src/main.cpp`
-- or `Core::Application::MemoryThreadLoop()`
+- `Core::Application::MemoryThreadLoop()` (started as a member thread by `Application::Run()`)
 
 Responsibilities:
 - process retry and reattach
@@ -194,7 +252,8 @@ Responsibilities:
 - bomb state collection
 - combat telemetry collection
 - immutable frame snapshot publication
-- UPS pacing
+- UPS pacing (via `Core::FramePacer`, same high-resolution timer as the render
+  thread)
 
 Rules:
 - raw memory traversal belongs here
@@ -347,6 +406,9 @@ Responsibilities:
 Critical rules:
 - default values from failed reads must always be treated as suspect by callers
 - do not spam hot-path logging from here
+- `Process::NtRead` caches a per-thread duplicated read handle between attach
+  generations; do not reintroduce per-read DuplicateHandle/CloseHandle calls
+- process liveness probes are rate-limited (see `Process::GetProcessId`)
 
 ## 6. Feature Layer
 
@@ -451,8 +513,11 @@ Responsibilities:
 
 Current behavior:
 - `Renderer` uses `ComPtr`
-- `HandleResize()` recreates the render target after `ResizeBuffers`
-- `GetDevice()` and `GetContext()` are also used by `Chams`
+- `HandleResize()` recreates the render target after a successful
+  `ResizeBuffers`; on failure it reports `false` and `Application::RenderLoop`
+  tears down and recreates renderer + ImGui together
+- `GetDevice()` and `GetContext()` are also used by `Chams` (which holds its
+  own `ComPtr` references)
 
 Critical rules:
 - partial init failures must be safe to retry
@@ -462,7 +527,7 @@ Critical rules:
 
 Responsibilities:
 - top-level menu
-- 4-tab layout: `Visuals`, `Legit`, `Misc`, `Settings`
+- 5-tab layout: `Legitbot`, `Visuals`, `World`, `Misc`, `Settings`
 - reusable UI components
 - config management UI
 
@@ -526,10 +591,14 @@ If mesh filenames or asset folder structure change, update:
 ### `build.bat`
 
 Responsibilities:
-- normalize PATH behavior for MSBuild
-- copy offset files into runtime cache
-- configure CMake
-- build Release
+- locate CMake and CTest, falling back to a default install path when
+  neither is on PATH
+- configure CMake for Release, enabling tests and disabling binary mutation,
+  re-configuring with --fresh when the existing cache points elsewhere
+- build the Release configuration
+- run the Release tests through CTest
+- copy local offset cache files into the runtime cache directory
+- install the executable and asset directory into the Release prefix
 
 ## 10. Current Constraints
 

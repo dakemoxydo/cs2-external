@@ -19,7 +19,7 @@ void RenderCrosshairCard(Config::GlobalSettings &settings) {
     return;
   }
 
-  UI::SectionHeader("Crosshair", "Noscope helper and overlay styling.");
+  UI::SectionHeader("Crosshair", "Shown while holding an unscoped AWP or SSG 08.");
 
   bool awpCrosshair = settings.misc.awpCrosshair;
   if (UI::SettingToggle("Overlay Crosshair", &awpCrosshair)) {
@@ -73,43 +73,14 @@ void RenderCrosshairCard(Config::GlobalSettings &settings) {
   UI::EndCard();
 }
 
-void RenderCrosshairNotesCard(Config::GlobalSettings &settings) {
-  if (!UI::BeginCard("CrosshairNotes")) {
-    return;
-  }
-
-  UI::SectionHeader("Notes", "Quick guidance for keeping the overlay readable.");
-
-  if (settings.misc.awpCrosshair) {
-    UI::HelpText(
-        "Small cross or dot styles usually look the cleanest over scoped weapons.");
-  } else {
-    UI::HelpText(
-        "Enable Overlay Crosshair to configure size, thickness and center gap.");
-  }
-
-  UI::EndCard();
-}
-
 } // namespace
 
 void RenderTabMisc(int subTab) {
   (void)subTab;
-  const float gap = 14.0f;
-  const float totalWidth = ImGui::GetContentRegionAvail().x;
-  const float columnWidth = (totalWidth - gap) * 0.5f;
   Config::GlobalSettings settings = Config::CopySettings();
-
-  ImGui::BeginChild("MiscLeftColumn", ImVec2(columnWidth, 0.0f), false,
-                    ImGuiWindowFlags_None);
-  RenderCrosshairCard(settings);
-  ImGui::EndChild();
-
-  ImGui::SameLine(0.0f, gap);
-
-  ImGui::BeginChild("MiscRightColumn", ImVec2(0.0f, 0.0f), false,
-                    ImGuiWindowFlags_None);
-  RenderCrosshairNotesCard(settings);
+  if (ImGui::BeginChild("CrosshairSettings")) {
+    RenderCrosshairCard(settings);
+  }
   ImGui::EndChild();
 }
 

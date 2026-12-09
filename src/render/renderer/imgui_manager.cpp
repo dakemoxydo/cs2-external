@@ -3,7 +3,9 @@
 #include "renderer.h"
 #include "backends/imgui_impl_dx11.h"
 #include "backends/imgui_impl_win32.h"
+#include <cstdio>
 #include <imgui.h>
+#include <memory>
 
 namespace Render {
 namespace {
@@ -13,9 +15,31 @@ bool s_win32Initialized = false;
 bool s_dx11Initialized = false;
 ImFont *s_regularFont = nullptr;
 ImFont *s_semiboldFont = nullptr;
+std::unique_ptr<ImDrawList> s_fpsBadge;
 
 constexpr const char *kSegoeRegular = "C:\\Windows\\Fonts\\segoeui.ttf";
 constexpr const char *kSegoeSemibold = "C:\\Windows\\Fonts\\segoeuib.ttf";
+
+void AddFpsBadge(ImDrawData &drawData, double fps) {
+  char label[32] = "Overlay FPS  --";
+  if (fps > 0) {
+    std::snprintf(label, sizeof(label), "Overlay FPS  %.0f", fps);
+  }
+
+  const ImVec2 textSize = ImGui::CalcTextSize(label);
+  const ImVec2 origin(drawData.DisplayPos.x + 8.0f, drawData.DisplayPos.y + 8.0f);
+  const ImVec2 end(origin.x + textSize.x + 18.0f,
+                   drawData.DisplayPos.y + ImGuiManager::kFpsBadgeBottom);
+  s_fpsBadge->_ResetForNewFrame();
+  s_fpsBadge->PushClipRectFullScreen();
+  s_fpsBadge->PushTexture(ImGui::GetIO().Fonts->TexRef);
+  s_fpsBadge->AddRectFilled(origin, end, IM_COL32(23, 32, 38, 235), 6.0f);
+  s_fpsBadge->AddText(ImVec2(origin.x + 9.0f, (origin.y + end.y - textSize.y) * 0.5f),
+                      IM_COL32(239, 244, 244, 255), label);
+  s_fpsBadge->PopTexture();
+  s_fpsBadge->PopClipRect();
+  drawData.AddDrawList(s_fpsBadge.get());
+}
 } // namespace
 
 bool ImGuiManager::Init() {
@@ -30,11 +54,12 @@ bool ImGuiManager::Init() {
   io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
 
   ImFontConfig regularConfig;
-  regularConfig.FontDataOwnedByAtlas = false;
+  // AddFontFromFileTTF reads the file into an ImGui-owned buffer, so the
+  // atlas owns and frees it on DestroyContext. FontDataOwnedByAtlas=false
+  // only applies to memory-loaded fonts with caller-owned data.
   s_regularFont = io.Fonts->AddFontFromFileTTF(kSegoeRegular, 16.0f, &regularConfig);
 
   ImFontConfig semiboldConfig;
-  semiboldConfig.FontDataOwnedByAtlas = false;
   s_semiboldFont = io.Fonts->AddFontFromFileTTF(kSegoeSemibold, 16.0f, &semiboldConfig);
 
   if (!s_regularFont) {
@@ -113,6 +138,7 @@ bool ImGuiManager::Init() {
     return false;
   }
   s_dx11Initialized = true;
+  s_fpsBadge = std::make_unique<ImDrawList>(ImGui::GetDrawListSharedData());
 
   s_initialized = true;
   return true;
@@ -124,6 +150,7 @@ void ImGuiManager::Shutdown() {
     return;
   }
 
+  s_fpsBadge.reset();
   if (s_dx11Initialized) ImGui_ImplDX11_Shutdown();
   if (s_win32Initialized) ImGui_ImplWin32_Shutdown();
   if (s_contextCreated && ImGui::GetCurrentContext()) {
@@ -151,7 +178,13 @@ void ImGuiManager::Render() {
     return;
   }
   ImGui::Render();
-  ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+  ImDrawData *drawData = ImGui::GetDrawData();
+  // The badge follows actual drawing, including graphics drawn directly by D3D.
+  if (drawData->CmdListsCount > 0 || Renderer::HasDrawing()) {
+    AddFpsBadge(*drawData, Renderer::GetFps());
+    Renderer::BeginFrame();
+    ImGui_ImplDX11_RenderDrawData(drawData);
+  }
 }
 
 ImFont *ImGuiManager::GetRegularFont() { return s_regularFont; }

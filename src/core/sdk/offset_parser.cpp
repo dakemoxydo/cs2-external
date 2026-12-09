@@ -1,7 +1,7 @@
 #include "offset_parser.h"
 #include <iostream>
+#include <cctype>
 #include <limits>
-#include <regex>
 #include <unordered_map>
 
 namespace SDK {
@@ -10,7 +10,24 @@ namespace {
 ptrdiff_t ParseOffsetValue(const nlohmann::json &value) {
     uint64_t parsed = 0;
     if (value.is_string()) {
-        parsed = std::stoull(value.get<std::string>(), nullptr, 0);
+        const std::string text = value.get<std::string>();
+        // stoull throws on empty/garbage input; validate first and treat
+        // malformed values as absent instead of aborting the whole parse.
+        if (text.empty()) {
+            return 0;
+        }
+        size_t consumed = 0;
+        try {
+            parsed = std::stoull(text, &consumed, 0);
+        } catch (...) {
+            return 0;
+        }
+        // Reject values with trailing garbage, not just leading junk.
+        for (size_t i = consumed; i < text.size(); ++i) {
+            if (!std::isspace(static_cast<unsigned char>(text[i]))) {
+                return 0;
+            }
+        }
     } else if (value.is_number_unsigned()) {
         parsed = value.get<uint64_t>();
     } else if (value.is_number_integer() && value.get<int64_t>() >= 0) {
@@ -74,7 +91,7 @@ OffsetSet OffsetParser::ParseJson(const std::string& offsetsJson, const std::str
                                         {"C_BasePlayerPawn", "CBasePlayerPawn"},
                                         "m_vOldOrigin");
         result.m_pGameSceneNode = FindField(clientParsed, baseEntity, "m_pGameSceneNode");
-        result.m_modelState = FindField(clientParsed, {"CSkeletonInstance"}, "m_modelState");
+        result.m_modelState = FindField(clientParsed, {"CSkeletonInstance", "CBaseEntity"}, "m_modelState");
         result.m_hPlayerPawn = FindField(clientParsed, controller, "m_hPlayerPawn");
         result.m_iszPlayerName = FindField(clientParsed, controller, "m_iszPlayerName");
         result.m_bIsLocalPlayerController = FindField(clientParsed, {"CBasePlayerController", "CCSPlayerController"}, "m_bIsLocalPlayerController");
@@ -104,15 +121,54 @@ OffsetSet OffsetParser::ParseJson(const std::string& offsetsJson, const std::str
     return result;
 }
 
+// Parse "#define <macroName> <value>" without std::regex: macro names come
+// from dumped headers and are used repeatedly, so a simple find/scan is both
+// faster and cannot throw regex_error on unexpected characters.
 static ptrdiff_t ParseHppValue(const std::string& content, const std::string& macroName) {
-    std::regex re(R"(#define\s+)" + macroName + R"(\s+(0x[0-9a-fA-F]+|\d+))");
-    std::smatch match;
-    if (std::regex_search(content, match, re)) {
-        try {
-            return static_cast<ptrdiff_t>(std::stoull(match[1].str(), nullptr, 0));
-        } catch (...) {}
+    const std::string needle = "#define " + macroName + " ";
+    size_t pos = content.find(needle);
+    if (pos == std::string::npos) {
+        return 0;
     }
-    return 0;
+    pos += needle.size();
+
+    // Collect the value token: hex (0x...), decimal, with optional integer
+    // suffixes (u, U, l, L, ull, etc.) that cs2-dumper occasionally emits.
+    std::string token;
+    token.reserve(24);
+    for (size_t i = pos; i < content.size(); ++i) {
+        const char ch = content[i];
+        const bool isHexDigit = (ch >= '0' && ch <= '9') ||
+                                (ch >= 'a' && ch <= 'f') ||
+                                (ch >= 'A' && ch <= 'F') ||
+                                (ch == 'x' || ch == 'X');
+        const bool isSuffix = ch == 'u' || ch == 'U' || ch == 'l' || ch == 'L';
+        if (std::isspace(static_cast<unsigned char>(ch))) {
+            if (!token.empty()) break;
+            continue;  // skip whitespace between name and value
+        }
+        if (!token.empty() && isSuffix) {
+            continue;  // strip suffix once the numeric body is complete
+        }
+        if (!isHexDigit || (token.empty() && ch == 'x')) {
+            return 0;  // malformed value
+        }
+        token.push_back(ch);
+    }
+
+    if (token.empty()) {
+        return 0;
+    }
+
+    try {
+        const uint64_t parsed = std::stoull(token, nullptr, 0);
+        if (parsed > static_cast<uint64_t>((std::numeric_limits<ptrdiff_t>::max)())) {
+            return 0;
+        }
+        return static_cast<ptrdiff_t>(parsed);
+    } catch (...) {
+        return 0;
+    }
 }
 
 OffsetSet OffsetParser::ParseHpp(const std::string& offsetsHpp, const std::string& clientHpp) {
@@ -137,7 +193,8 @@ OffsetSet OffsetParser::ParseHpp(const std::string& offsetsHpp, const std::strin
         result.m_vOldOrigin = ParseHppValue(clientHpp, "C_BasePlayerPawn_m_vOldOrigin");
         if (result.m_vOldOrigin == 0) result.m_vOldOrigin = ParseHppValue(clientHpp, "CBasePlayerPawn_m_vOldOrigin");
         result.m_pGameSceneNode = ParseHppValue(clientHpp, "CBaseEntity_m_pGameSceneNode");
-        result.m_modelState = ParseHppValue(clientHpp, "CBaseEntity_m_modelState");
+        result.m_modelState = ParseHppValue(clientHpp, "CSkeletonInstance_m_modelState");
+        if (result.m_modelState == 0) result.m_modelState = ParseHppValue(clientHpp, "CBaseEntity_m_modelState");
         result.m_hPlayerPawn = ParseHppValue(clientHpp, "CCSPlayerController_m_hPlayerPawn");
         result.m_iszPlayerName = ParseHppValue(clientHpp, "CCSPlayerController_m_iszPlayerName");
         result.m_bIsLocalPlayerController = ParseHppValue(clientHpp, "CBasePlayerController_m_bIsLocalPlayerController");

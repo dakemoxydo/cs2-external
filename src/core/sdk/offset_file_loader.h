@@ -1,4 +1,5 @@
 #pragma once
+#include <stop_token>
 #include <string>
 
 namespace SDK {
@@ -17,13 +18,14 @@ public:
     };
 
     FileResult LoadFromCacheDir();
-    FileResult DownloadFromGitHub();
+    FileResult DownloadFromGitHub(const std::stop_token &stopToken = {});
     bool SaveToCacheDir(const std::string& offsetsJson, const std::string& clientJson);
 
 private:
     std::string ReadFile(const std::string& path);
     bool WriteFile(const std::string& path, const std::string& content);
-    std::string FetchHTTP(const std::string& url, int timeoutSeconds = 5);
+    std::string FetchHTTP(const std::string& url, int timeoutSeconds,
+                          const std::stop_token &stopToken);
     std::string GetExeDir();
     std::string GetCacheDir();
 };

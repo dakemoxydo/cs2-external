@@ -39,7 +39,6 @@ using Microsoft::WRL::ComPtr;
 using json = nlohmann::json;
 
 constexpr int kMaxBones = 128;
-constexpr float kTeleportDistanceSq = 10000.0f;
 
 struct ChamsSnapshot {
   bool enabled = false;
@@ -439,7 +438,13 @@ ChamsSnapshot SnapshotChams(const ChamsConfig &settings) {
 
 std::filesystem::path FindAssetPath(const std::string &filename) {
   char exePath[MAX_PATH] = {};
-  GetModuleFileNameA(nullptr, exePath, MAX_PATH);
+  const DWORD exePathLen = GetModuleFileNameA(nullptr, exePath, MAX_PATH);
+  if (exePathLen == 0 || exePathLen >= MAX_PATH) {
+    // Resolve failed or was truncated: searching from a bogus root would
+    // walk the whole drive, so fall through to the CWD probe only.
+    Utils::Logger::Warn(
+        "Chams asset search: GetModuleFileNameA failed or truncated");
+  }
   std::filesystem::path current = std::filesystem::path(exePath).parent_path();
 
   for (int i = 0; i < 6; ++i) {
@@ -501,6 +506,7 @@ BoneMatrix3x4 InvertRigidMatrix(const BoneMatrix3x4 &matrix) {
   return out;
 }
 
+namespace SdkVectorMath {
 SDK::Vector3 operator+(const SDK::Vector3 &a, const SDK::Vector3 &b) {
   return {a.x + b.x, a.y + b.y, a.z + b.z};
 }
@@ -519,6 +525,12 @@ SDK::Vector3 &operator+=(SDK::Vector3 &a, const SDK::Vector3 &b) {
   a.z += b.z;
   return a;
 }
+} // namespace SdkVectorMath
+
+using SdkVectorMath::operator+;
+using SdkVectorMath::operator-;
+using SdkVectorMath::operator*;
+using SdkVectorMath::operator+=;
 
 SDK::Vector3 Cross(const SDK::Vector3 &a, const SDK::Vector3 &b) {
   return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z,
@@ -642,15 +654,28 @@ bool LoadGlbMesh(const std::filesystem::path &path, SkinnedMesh &mesh) {
   std::vector<uint8_t> fileData(fileSize);
   file.read(reinterpret_cast<char *>(fileData.data()),
             static_cast<std::streamsize>(fileSize));
+  // Verify the read consumed the whole file; short reads (AV, lock) would
+  // otherwise leave an uninitialized tail that can still pass the magic check.
+  if (static_cast<size_t>(file.gcount()) != fileSize) {
+    return false;
+  }
   file.close();
 
   if (fileSize < 20) {
     return false;
   }
 
-  const uint32_t magic = *reinterpret_cast<const uint32_t *>(&fileData[0]);
-  const uint32_t version = *reinterpret_cast<const uint32_t *>(&fileData[4]);
-  const uint32_t totalLength = *reinterpret_cast<const uint32_t *>(&fileData[8]);
+  // vector<uint8_t> has no alignment guarantee: memcpy instead of
+  // reinterpret_cast, which is both an alignment and a strict-aliasing hazard.
+  const auto readU32 = [&fileData](size_t offset) {
+    uint32_t value = 0;
+    std::memcpy(&value, &fileData[offset], sizeof(value));
+    return value;
+  };
+
+  const uint32_t magic = readU32(0);
+  const uint32_t version = readU32(4);
+  const uint32_t totalLength = readU32(8);
   if (magic != 0x46546C67 || version != 2 || totalLength > fileSize) {
     return false;
   }
@@ -660,10 +685,8 @@ bool LoadGlbMesh(const std::filesystem::path &path, SkinnedMesh &mesh) {
     return false;
   }
 
-  const uint32_t jsonLength =
-      *reinterpret_cast<const uint32_t *>(&fileData[chunkOffset]);
-  const uint32_t jsonType =
-      *reinterpret_cast<const uint32_t *>(&fileData[chunkOffset + 4]);
+  const uint32_t jsonLength = readU32(chunkOffset);
+  const uint32_t jsonType = readU32(chunkOffset + 4);
   chunkOffset += 8;
   if (jsonType != 0x4E4F534A || chunkOffset + jsonLength > fileSize) {
     return false;
@@ -677,10 +700,8 @@ bool LoadGlbMesh(const std::filesystem::path &path, SkinnedMesh &mesh) {
     return false;
   }
 
-  const uint32_t binLength =
-      *reinterpret_cast<const uint32_t *>(&fileData[chunkOffset]);
-  const uint32_t binType =
-      *reinterpret_cast<const uint32_t *>(&fileData[chunkOffset + 4]);
+  const uint32_t binLength = readU32(chunkOffset);
+  const uint32_t binType = readU32(chunkOffset + 4);
   chunkOffset += 8;
   if (binType != 0x004E4942 || chunkOffset + binLength > fileSize) {
     return false;
@@ -806,10 +827,23 @@ bool LoadGlbMesh(const std::filesystem::path &path, SkinnedMesh &mesh) {
          return false;
        }
        const auto &positionInfo = accessors[positionAccessor];
-      const auto &jointsInfo = accessors[jointsAccessor];
-      const auto &indicesInfo = accessors[indicesAccessor];
+       const auto &jointsInfo = accessors[jointsAccessor];
+       const auto &weightsInfo = accessors[weightsAccessor];
+       const auto &indicesInfo = accessors[indicesAccessor];
 
-      const uint32_t baseVertex = static_cast<uint32_t>(mesh.vertices.size());
+       // All per-vertex attributes must have the same element count; the
+       // vertex loop is bounded by positionInfo.count, so a smaller JOINTS or
+       // WEIGHTS accessor would read past its bufferView.
+       if (jointsInfo.count < positionInfo.count ||
+           weightsInfo.count < positionInfo.count) {
+         Utils::Logger::Error(
+             "Chams mesh attribute count mismatch (position=%d joints=%d "
+             "weights=%d); rejecting",
+             positionInfo.count, jointsInfo.count, weightsInfo.count);
+         return false;
+       }
+
+       const uint32_t baseVertex = static_cast<uint32_t>(mesh.vertices.size());
       primitiveSources.push_back(
           {mesh.vertices.size(), static_cast<size_t>(positionInfo.count), normalAccessor});
 
@@ -1068,7 +1102,7 @@ public:
   void Shutdown();
   bool UploadMesh(SkinnedMesh &mesh);
   void QueueDraw(SkinnedMesh *mesh,
-                 const std::vector<BoneMatrix3x4> &combinedMatrices,
+                 std::vector<BoneMatrix3x4> combinedMatrices,
                  const float (&fillColor)[4], const float (&wireColor)[4],
                  float alpha, int renderMode, int materialType);
   void Flush(const SDK::Matrix4x4 &viewMatrix, const SDK::Vector3 &cameraPos,
@@ -1089,8 +1123,11 @@ private:
                       float alpha, int renderMode, int materialType,
                       const SDK::Vector3 &cameraPos);
 
-  ID3D11Device *m_device = nullptr;
-  ID3D11DeviceContext *m_context = nullptr;
+  // Own references to the device/context: the Renderer can be torn down and
+  // recreated (device lost, resize fallback) while Chams stays alive, and a
+  // raw pointer would dangle the moment Renderer::Shutdown resets its ComPtrs.
+  ComPtr<ID3D11Device> m_device;
+  ComPtr<ID3D11DeviceContext> m_context;
   ComPtr<ID3D11VertexShader> m_vertexShader;
   ComPtr<ID3D11PixelShader> m_pixelShaderFill;
   ComPtr<ID3D11PixelShader> m_pixelShaderWire;
@@ -1134,16 +1171,16 @@ void GpuRenderer::Shutdown() {
   m_blendState.Reset();
   m_depthState.Reset();
   m_pendingDraws.clear();
-  m_device = nullptr;
-  m_context = nullptr;
+  m_device.Reset();
+  m_context.Reset();
 }
 
 bool GpuRenderer::UploadMesh(SkinnedMesh &mesh) {
-  return UploadMeshToGpu(m_device, mesh);
+  return UploadMeshToGpu(m_device.Get(), mesh);
 }
 
 void GpuRenderer::QueueDraw(SkinnedMesh *mesh,
-                            const std::vector<BoneMatrix3x4> &combinedMatrices,
+                            std::vector<BoneMatrix3x4> combinedMatrices,
                             const float (&fillColor)[4],
                             const float (&wireColor)[4], float alpha,
                             int renderMode, int materialType) {
@@ -1154,7 +1191,7 @@ void GpuRenderer::QueueDraw(SkinnedMesh *mesh,
 
   DrawCommand command{};
   command.mesh = mesh;
-  command.combinedMatrices = combinedMatrices;
+  command.combinedMatrices = std::move(combinedMatrices);
   std::copy(std::begin(fillColor), std::end(fillColor), command.fillColor);
   std::copy(std::begin(wireColor), std::end(wireColor), command.wireColor);
   command.alpha = alpha;
@@ -1171,10 +1208,17 @@ bool GpuRenderer::CreateShaders() {
 
   auto compile = [&](const char *entryPoint, const char *target,
                      ComPtr<ID3DBlob> &blob) {
-    return SUCCEEDED(D3DCompile(
+    const HRESULT hr = D3DCompile(
         kShaderSource, std::strlen(kShaderSource), nullptr, nullptr, nullptr,
         entryPoint, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
-        blob.GetAddressOf(), errorBlob.GetAddressOf()));
+        blob.GetAddressOf(), errorBlob.GetAddressOf());
+    if (FAILED(hr) && errorBlob) {
+      Utils::Logger::Error("Chams shader '%s' compile failed: %.*s",
+                           entryPoint,
+                           static_cast<int>(errorBlob->GetBufferSize()),
+                           static_cast<const char *>(errorBlob->GetBufferPointer()));
+    }
+    return SUCCEEDED(hr);
   };
 
   if (!compile("VS_Skinning", "vs_5_0", vsBlob) ||
@@ -1337,14 +1381,18 @@ void GpuRenderer::Flush(const SDK::Matrix4x4 &viewMatrix,
 }
 
 void GpuRenderer::FlushViewport(const SDK::Matrix4x4 &viewMatrix,
-                                const SDK::Vector3 &cameraPos, float viewportX,
-                                float viewportY, float viewportWidth,
-                                float viewportHeight) {
-  if (!m_initialized || m_pendingDraws.empty() || !m_context) {
+                                 const SDK::Vector3 &cameraPos, float viewportX,
+                                 float viewportY, float viewportWidth,
+                                 float viewportHeight) {
+  if (!m_initialized || !m_context || m_pendingDraws.empty()) {
+    // Drop queued draws when we cannot flush; otherwise a long init failure
+    // window would accumulate unbounded pending draw commands.
+    m_pendingDraws.clear();
     return;
   }
 
-  RendererStateGuard guard(m_context);
+  Render::Renderer::BeginFrame();
+  RendererStateGuard guard(m_context.Get());
 
   D3D11_VIEWPORT viewport{};
   viewport.TopLeftX = viewportX;
@@ -1407,6 +1455,14 @@ void GpuRenderer::FlushViewport(const SDK::Matrix4x4 &viewMatrix,
 class Chams::Impl {
 public:
   bool Warmup() {
+    auto *device = Render::Renderer::GetDevice();
+    if (!device) {
+      return false;
+    }
+    if (device != resourceDevice.Get()) {
+      Shutdown();
+      resourceDevice = device;
+    }
     if (ready) {
       return true;
     }
@@ -1414,7 +1470,6 @@ public:
       return false;
     }
 
-    auto *device = Render::Renderer::GetDevice();
     auto *context = Render::Renderer::GetContext();
     if (!gpuRenderer.Initialize(device, context)) {
       failed = true;
@@ -1441,13 +1496,13 @@ public:
     ctMesh.Reset();
     previousBones.clear();
     gpuRenderer.Shutdown();
+    resourceDevice.Reset();
   }
 
   void ResetFrameState() { previousLocalPawn = 0; }
   void SetFrameSettings(const ChamsSnapshot &settings) {
     frameSettings = settings;
   }
-  bool IsReady() const { return ready; }
   bool CanRenderPreview() const {
     return ready && !failed && tMesh.IsLoaded() && ctMesh.IsLoaded();
   }
@@ -1532,7 +1587,7 @@ public:
                                                                    : settings.hiddenColor)
                                                : settings.fillColor);
       const int renderMode = settings.wireframe ? 2 : 0;
-      gpuRenderer.QueueDraw(mesh, combined, fillColor, settings.wireColor,
+      gpuRenderer.QueueDraw(mesh, std::move(combined), fillColor, settings.wireColor,
                             settings.alpha, renderMode, settings.materialType);
     }
 
@@ -1620,7 +1675,7 @@ public:
     const float (&fillColor)[4] = teammate ? settings.fillColorTeam
                                            : settings.fillColor;
     const int renderMode = settings.wireframe ? 2 : 0;
-    gpuRenderer.QueueDraw(mesh, combined, fillColor, settings.wireColor,
+    gpuRenderer.QueueDraw(mesh, std::move(combined), fillColor, settings.wireColor,
                           settings.alpha, renderMode, settings.materialType);
     gpuRenderer.FlushViewport(viewProjection, cameraPos, x, y, width, height);
     return true;
@@ -1676,27 +1731,22 @@ private:
   }
 
   void RefreshBoneState(uintptr_t entityAddress,
-                        std::vector<LiveBonePose> &bones) {
+                         std::vector<LiveBonePose> &bones) {
     auto &previous = previousBones[entityAddress];
     if (previous.size() != bones.size()) {
       previous = bones;
       return;
     }
 
-    const float rootJump =
-        DistanceSquared(previous.front().matrix.GetOrigin(), bones.front().matrix.GetOrigin());
-    if (rootJump > kTeleportDistanceSq) {
-      previous = bones;
-      return;
-    }
-
     // Keep the latest valid pose instead of interpolating bones frame-to-frame.
     // Interpolating skinning matrices causes visible trailing and "rubber" stretching
-    // when animation state updates arrive unevenly.
+    // when animation state updates arrive unevenly. The map itself is only used to
+    // detect size changes and is pruned against the live player set in Render().
     previous = bones;
   }
 
   GpuRenderer gpuRenderer;
+  ComPtr<ID3D11Device> resourceDevice;
   SkinnedMesh tMesh;
   SkinnedMesh ctMesh;
   std::unordered_map<uintptr_t, std::vector<LiveBonePose>> previousBones;
@@ -1750,7 +1800,7 @@ void Chams::Render(const FeatureFrame &frame, Render::DrawList &) {
     return;
   }
 
-  if (!m_impl->IsReady()) {
+  if (!m_impl->Warmup()) {
     return;
   }
 

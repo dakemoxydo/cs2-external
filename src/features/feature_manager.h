@@ -17,6 +17,7 @@ public:
 
   static void RegisterFeature(std::string_view name, FeatureFactory factory);
   static void RegisterAll();
+  static bool HasEnabledFeatures();
   static void UpdateAll(const FeatureFrame &frame);
   static void RenderAll(const FeatureFrame &frame, Render::DrawList &drawList);
   static void EnsureFeatureInitialized(std::string_view name);

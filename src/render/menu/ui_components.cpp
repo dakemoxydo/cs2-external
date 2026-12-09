@@ -1,4 +1,5 @@
 #include "ui_components.h"
+#include "../renderer/imgui_manager.h"
 #include <imgui_internal.h>
 #include <algorithm>
 #include <vector>
@@ -269,10 +270,6 @@ void EndCard() {
           ImVec4(style.Colors[ImGuiCol_Border].x, style.Colors[ImGuiCol_Border].y,
                  style.Colors[ImGuiCol_Border].z, 0.95f)),
       4.0f, 0, 1.0f);
-  state.drawList->AddRectFilled(
-      ImVec2(cardRect.Min.x, cardRect.Min.y),
-      ImVec2(cardRect.Min.x + 2.0f, cardRect.Max.y),
-      ImGui::GetColorU32(ImVec4(accent.x, accent.y, accent.z, 0.92f)), 0.0f);
   state.drawList->ChannelsSetCurrent(1);
   state.drawList->ChannelsMerge();
 
@@ -282,10 +279,10 @@ void EndCard() {
 
 void SectionHeader(const char *title, const char *description) {
   ImGuiStyle &style = ImGui::GetStyle();
-  ImVec4 accent = style.Colors[ImGuiCol_ButtonHovered];
-
   ImGui::Dummy(ImVec2(0.0f, kSectionTopGap));
-  ImGui::TextColored(accent, "%s", title);
+  ImGui::PushFont(Render::ImGuiManager::GetSemiboldFont(), 18.0f);
+  ImGui::TextUnformatted(title);
+  ImGui::PopFont();
   if (description && description[0] != '\0') {
     ImGui::PushStyleColor(ImGuiCol_Text, style.Colors[ImGuiCol_TextDisabled]);
     ImGui::PushTextWrapPos(0.0f);
@@ -310,92 +307,51 @@ bool SettingToggle(const char *label, bool *v) {
   ImGuiWindow *window = ImGui::GetCurrentWindow();
   if (window->SkipItems) return false;
 
-  ImGuiContext &g = *GImGui;
-  const ImGuiStyle &style = g.Style;
+  const ImGuiStyle &style = ImGui::GetStyle();
   const ImGuiID id = window->GetID(label);
-  const ImVec2 label_size = ImGui::CalcTextSize(label, NULL, true);
-
-  float height = kToggleHeight;
-  float width = kToggleWidth;
-  float radius = height * 0.50f;
-
   const ImVec2 pos = window->DC.CursorPos;
   const float rowWidth = ImGui::GetContentRegionAvail().x;
-  const ImRect total_bb(pos, ImVec2(pos.x + rowWidth, pos.y + height));
+  const float height = kToggleHeight + 8.0f;
+  const ImRect row(pos, ImVec2(pos.x + rowWidth, pos.y + height));
+  ImGui::ItemSize(row, style.FramePadding.y);
+  if (!ImGui::ItemAdd(row, id)) {
+    return false;
+  }
 
-  ImGui::ItemSize(total_bb, style.FramePadding.y);
-  if (!ImGui::ItemAdd(total_bb, id)) return false;
-
-  bool hovered, held;
-  bool pressed = ImGui::ButtonBehavior(total_bb, id, &hovered, &held);
+  bool hovered = false;
+  bool held = false;
+  const bool pressed = ImGui::ButtonBehavior(row, id, &hovered, &held);
   if (pressed) {
-    *v = !(*v);
+    *v = !*v;
     ImGui::MarkItemEdited(id);
   }
 
-  float t = *v ? 1.0f : 0.0f;
-  float t_anim;
-  ImGuiStorage* storage = ImGui::GetStateStorage();
-  bool found;
-  t_anim = storage->GetFloat(id, t);
-  found = storage->GetInt(id, 0) != 0;
-  if (!found) {
-    t_anim = t;
-    storage->SetFloat(id, t_anim);
-    storage->SetInt(id, 1);
-  }
-
-  float ANIM_SPEED = g.IO.DeltaTime * 10.0f;
-  if (t_anim != t) {
-    t_anim += (*v ? 1.0f : -1.0f) * ANIM_SPEED;
-    if (t_anim < 0.0f) t_anim = 0.0f;
-    if (t_anim > 1.0f) t_anim = 1.0f;
-    storage->SetFloat(id, t_anim);
-  }
-
-  ImVec4 col_off = style.Colors[ImGuiCol_FrameBg];
-  ImVec4 col_on = style.Colors[ImGuiCol_Button];
+  ImDrawList *drawList = window->DrawList;
   if (hovered) {
-    col_off = style.Colors[ImGuiCol_FrameBgHovered];
-    col_on = style.Colors[ImGuiCol_ButtonHovered];
+    drawList->AddRectFilled(row.Min, row.Max, ImGui::GetColorU32(ImGuiCol_Header), 5.0f);
   }
+  ImGui::RenderNavHighlight(row, id);
 
-  const ImVec2 switchMin(pos.x + rowWidth - width, pos.y);
-  const ImVec2 switchMax(switchMin.x + width, switchMin.y + height);
-  ImU32 bg_color = ImGui::GetColorU32(ImLerp(col_off, col_on, t_anim));
-  window->DrawList->AddRectFilled(switchMin, switchMax, bg_color, height * 0.5f);
-  window->DrawList->AddRect(
-      switchMin, switchMax,
-      ImGui::GetColorU32(ImVec4(style.Colors[ImGuiCol_Border].x,
-                                style.Colors[ImGuiCol_Border].y,
-                                style.Colors[ImGuiCol_Border].z, 1.0f)),
-      height * 0.5f, 0, 1.0f);
+  const ImVec2 trackMin(row.Max.x - kToggleWidth - 4.0f, pos.y + 4.0f);
+  const ImVec2 trackMax(trackMin.x + kToggleWidth, trackMin.y + kToggleHeight);
+  const float radius = kToggleHeight * 0.5f;
+  drawList->AddRectFilled(trackMin, trackMax,
+                          ImGui::GetColorU32(*v ? ImGuiCol_ButtonActive : ImGuiCol_FrameBg), radius);
+  drawList->AddRect(trackMin, trackMax, ImGui::GetColorU32(ImGuiCol_Border), radius);
+  const float knobX = *v ? trackMax.x - radius : trackMin.x + radius;
+  drawList->AddCircleFilled(ImVec2(knobX, trackMin.y + radius), radius - 4.0f,
+                            ImGui::GetColorU32(*v ? ImGuiCol_WindowBg : ImGuiCol_TextDisabled));
 
-  if (hovered) {
-    window->DrawList->AddRect(switchMin, switchMax,
-        ImGui::GetColorU32(ImVec4(1.0f, 1.0f, 1.0f, 0.15f)), height * 0.5f, 0, 1.0f);
+  const char *state = *v ? "On" : "Off";
+  const float stateX = trackMin.x - 10.0f - ImGui::CalcTextSize("Off").x;
+  const float textY = pos.y + (height - ImGui::GetFontSize()) * 0.5f;
+  if (stateX > pos.x + 44.0f) {
+    drawList->AddText(ImVec2(stateX, textY),
+                      ImGui::GetColorU32(*v ? ImGuiCol_Text : ImGuiCol_TextDisabled), state);
   }
-
-  float circle_x = switchMin.x + radius + t_anim * (width - radius * 2.0f);
-  float circle_y = switchMin.y + radius;
-  float circle_radius = radius - 2.0f;
-
-  window->DrawList->AddCircleFilled(
-      ImVec2(circle_x + 1.0f, circle_y + 1.5f),
-      circle_radius, IM_COL32(0, 0, 0, 60));
-
-  window->DrawList->AddCircleFilled(
-      ImVec2(circle_x, circle_y),
-      circle_radius, IM_COL32(255, 255, 255, 255));
-
-  window->DrawList->AddCircleFilled(
-      ImVec2(circle_x, circle_y - 1.0f),
-      circle_radius * 0.6f, IM_COL32(255, 255, 255, 40));
-
-  if (label_size.x > 0.0f) {
-    ImGui::RenderText(ImVec2(pos.x, pos.y + (height - label_size.y) * 0.5f - 1.0f),
-                      label);
-  }
+  const ImVec2 labelPos(pos.x + 4.0f, textY);
+  ImGui::RenderTextEllipsis(drawList, labelPos, ImVec2(stateX - 8.0f, row.Max.y),
+                            stateX - 8.0f, label, ImGui::FindRenderedTextEnd(label), nullptr);
 
   return pressed;
 }
@@ -404,7 +360,7 @@ bool SettingColor(const char *label, float *color) {
   float pickerSize = ImGui::GetFrameHeight() * 1.8f;
   float cursorX = ImGui::GetCursorPosX();
   float contentWidth = ImGui::GetContentRegionAvail().x;
-  float targetX = contentWidth - pickerSize;
+  float targetX = cursorX + contentWidth - pickerSize;
   if (targetX > cursorX) {
     ImGui::SetCursorPosX(targetX);
   }

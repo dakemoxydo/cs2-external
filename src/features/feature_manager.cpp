@@ -11,6 +11,7 @@
 #include "sound_esp/sound_esp.h"
 #include "feature_base.h"
 #include "utils/logger.h"
+#include <algorithm>
 #include <exception>
 #include <memory>
 #include <string>
@@ -20,7 +21,7 @@ namespace Features {
 std::vector<FeatureManager::FeatureSlot> FeatureManager::featureSlots;
 
 void FeatureManager::Quarantine(FeatureSlot &slot, std::string_view phase,
-                                const char *message) {
+                                 const char *message) {
   Utils::Logger::Error("Feature '%s' failed during %.*s%s%s; disabling it",
                        slot.name.c_str(), static_cast<int>(phase.size()),
                        phase.data(), message ? ": " : "", message ? message : "");
@@ -29,6 +30,10 @@ void FeatureManager::Quarantine(FeatureSlot &slot, std::string_view phase,
     try {
       slot.instance->SetEnabled(false);
     } catch (...) {
+      // The instance is in an unknown state; resetting it here could also
+      // throw during destruction, so log and drop it. The failed flag stays
+      // set, meaning the slot stays quarantined until an explicit off
+      // transition clears it deliberately.
       Utils::Logger::Error("Feature '%s' also failed during disable",
                            slot.name.c_str());
     }
@@ -93,6 +98,12 @@ void FeatureManager::RegisterAll() {
   RegisterFeature("DebugOverlay", []() { return std::make_unique<DebugOverlay>(); });
   RegisterFeature("RCSSystem", []() { return std::make_unique<RCSSystem>(); });
   RegisterFeature("SoundEsp", []() { return std::make_unique<SoundEsp>(); });
+}
+
+bool FeatureManager::HasEnabledFeatures() {
+  return std::any_of(featureSlots.begin(), featureSlots.end(), [](const auto &slot) {
+    return slot.instance && slot.instance->IsEnabled();
+  });
 }
 
 void FeatureManager::UpdateAll(const FeatureFrame &frame) {

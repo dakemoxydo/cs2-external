@@ -1,4 +1,5 @@
 #pragma once
+#include "../constants.h"
 #include <cmath>
 #include <cstdint>
 #include <memory>
@@ -23,7 +24,8 @@ public:
   CEntityInstance(uintptr_t addr = 0, const OffsetSet* offsetSet = nullptr)
       : address(addr), offsets(offsetSet) {}
   bool IsValid() const {
-    return address > 0x10000 && address < 0x7FFFFFFFFFFFFFFF;
+    return address > Core::Constants::MIN_VALID_ADDRESS &&
+           address < Core::Constants::MAX_VALID_ADDRESS;
   }
   uintptr_t GetAddress() const { return address; }
 };
@@ -128,7 +130,7 @@ public:
     if (O.m_pClippingWeapon == 0) return {};
     uintptr_t nPtr = Core::MemoryManager::ReadChain<uintptr_t>(
         address, {(uintptr_t)O.m_pClippingWeapon, 0x10, 0x20});
-    if (nPtr > 0x10000) {
+    if (nPtr > Core::Constants::MIN_VALID_ADDRESS) {
       char wb[64] = {};
       Core::MemoryManager::ReadRaw(nPtr, wb, sizeof(wb) - 1);
       std::string name(wb);
@@ -147,13 +149,13 @@ public:
 
     const uintptr_t clippingWeapon =
         Core::MemoryManager::Read<uintptr_t>(address + O.m_pClippingWeapon);
-    if (clippingWeapon <= 0x10000) {
+    if (clippingWeapon <= Core::Constants::MIN_VALID_ADDRESS) {
       return 0.0f;
     }
 
     const uintptr_t weaponData =
         Core::MemoryManager::Read<uintptr_t>(clippingWeapon + 0x10);
-    if (weaponData <= 0x10000) {
+    if (weaponData <= Core::Constants::MIN_VALID_ADDRESS) {
       return 0.0f;
     }
 
@@ -169,7 +171,7 @@ public:
 
     const uintptr_t bulletServices =
         Core::MemoryManager::Read<uintptr_t>(address + O.m_pBulletServices);
-    if (bulletServices <= 0x10000) {
+    if (bulletServices <= Core::Constants::MIN_VALID_ADDRESS) {
       return impacts;
     }
 
@@ -178,7 +180,7 @@ public:
 
     const uintptr_t vectorBase = bulletServices + kBulletVectorOffset;
     const uintptr_t dataPtr = Core::MemoryManager::Read<uintptr_t>(vectorBase);
-    if (dataPtr <= 0x10000) {
+    if (dataPtr <= Core::Constants::MIN_VALID_ADDRESS) {
       return impacts;
     }
 

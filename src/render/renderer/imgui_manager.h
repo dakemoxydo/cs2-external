@@ -9,6 +9,7 @@ public:
 
   static void NewFrame();
   static void Render();
+  static constexpr float kFpsBadgeBottom = 36.0f;
   static ImFont *GetRegularFont();
   static ImFont *GetSemiboldFont();
 };

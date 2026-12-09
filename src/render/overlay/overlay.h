@@ -7,11 +7,12 @@
 namespace Render {
 class Overlay {
 public:
+  enum class WindowState { Unavailable, Ready, Resized };
   static bool Create();
   static void Destroy();
   static HWND GetWindowHandle();
   static HWND GetCS2WindowHandle();
-  static bool UpdatePosition();
+  static WindowState UpdatePosition();
   static int GetGameWidth();
   static int GetGameHeight();
 
@@ -20,6 +21,8 @@ private:
   static HWND hwndCS2;
   static int gameWidth;
   static int gameHeight;
+  static int trackedX;
+  static int trackedY;
   static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam,
                                   LPARAM lParam);
   static bool FindCS2Window();

@@ -1,10 +1,11 @@
 # Build and binary files
-build*/
-bin/
+/build/
+/bin/
 *.exe
 *.pdb
 *.obj
 *.log
+/assets/fonts/CyGroteskGrand-Dark.otf
 
 # IDE and AI agent files
 .agents/

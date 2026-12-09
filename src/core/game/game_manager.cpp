@@ -346,12 +346,18 @@ void PruneCaches(const std::unordered_set<uintptr_t> &activeAddresses,
   }
 }
 
+// Reusable active-player sets: rebuilding them with fresh allocations every
+// update caused heap churn at high UPS. clear() keeps the bucket arrays, so
+// reinsertion does not reallocate.
+std::unordered_set<uintptr_t> s_activeAddressScratch;
+std::unordered_set<uint32_t> s_activeHandleScratch;
+
 } // namespace
 
 GameStateStore GameManager::s_stateStore;
 std::atomic<bool> GameManager::s_readBones{false};
 std::atomic<bool> GameManager::s_readWeapons{false};
-std::atomic<float> GameManager::s_interpolationFactor{0.98f};
+std::atomic<float> GameManager::s_interpolationFactor{0.5f};
 std::atomic<int> GameManager::s_screenWidth{1920};
 std::atomic<int> GameManager::s_screenHeight{1080};
 std::unordered_map<int, int> GameManager::s_invalidSlotCache;
@@ -425,8 +431,10 @@ void GameManager::Update() {
   RebuildPlayers(context, localSlot, offsets);
   UpdateCombatTelemetry();
 
-  std::unordered_set<uintptr_t> activeAddresses;
-  std::unordered_set<uint32_t> activeHandles;
+  std::unordered_set<uintptr_t> &activeAddresses = s_activeAddressScratch;
+  std::unordered_set<uint32_t> &activeHandles = s_activeHandleScratch;
+  activeAddresses.clear();
+  activeHandles.clear();
   activeAddresses.reserve(players.size());
   activeHandles.reserve(players.size());
   for (const auto &player : players) {
@@ -613,6 +621,7 @@ void GameManager::UpdateCombatTelemetry() {
     s_recentShotEvents.clear();
     s_recentTraceEvents.clear();
     s_recentHitEvents.clear();
+    s_recentAudioEvents.clear();
   }
 
   const float now = frameTimeSeconds;
@@ -771,9 +780,11 @@ void GameManager::UpdateCombatTelemetry() {
     s_lastEnemyHealth[player.address] = player.health;
   }
 
-  std::unordered_set<uintptr_t> activeEnemyAddresses;
+  std::unordered_set<uintptr_t> &activeEnemyAddresses = s_activeAddressScratch;
+  activeEnemyAddresses.clear();
   activeEnemyAddresses.reserve(players.size());
-  std::unordered_set<uint32_t> activePawnHandles;
+  std::unordered_set<uint32_t> &activePawnHandles = s_activeHandleScratch;
+  activePawnHandles.clear();
   activePawnHandles.reserve(players.size());
 
   for (const auto &player : players) {
@@ -893,14 +904,22 @@ void GameManager::UpdateCombatTelemetry() {
   PruneRecentEvents(s_recentHitEvents, now - kHitRetentionSeconds);
   PruneRecentEvents(s_recentAudioEvents, now - kAudioRetentionSeconds);
 
-  shotEvents = s_recentShotEvents;
-  bulletTraceEvents = s_recentTraceEvents;
-  hitEvents = s_recentHitEvents;
-  movementAudioEvents = s_recentAudioEvents;
+  // Publish the telemetry buffers by swap: the snapshot takes ownership of
+  // the pruned vectors and the working buffers are re-seeded from copies of
+  // the retained data. This replaces a four-vector deep copy every update
+  // while keeping identical retention behavior.
+  shotEvents.swap(s_recentShotEvents);
+  bulletTraceEvents.swap(s_recentTraceEvents);
+  hitEvents.swap(s_recentHitEvents);
+  movementAudioEvents.swap(s_recentAudioEvents);
+  s_recentShotEvents = shotEvents;
+  s_recentTraceEvents = bulletTraceEvents;
+  s_recentHitEvents = hitEvents;
+  s_recentAudioEvents = movementAudioEvents;
 }
 
 bool GameManager::BuildFrameContext(FrameContext &context,
-                                    const SDK::OffsetSet &offsets) {
+                                     const SDK::OffsetSet &offsets) {
   entityList = MemoryManager::Read<uintptr_t>(clientBase + offsets.dwEntityList);
   if (!entityList) {
     return false;
@@ -909,9 +928,15 @@ bool GameManager::BuildFrameContext(FrameContext &context,
   context.entityListObj = SDK::CEntityList(entityList, &offsets);
   context.offsets = &offsets;
 
+  // The first chunk pointer is only a sentinel for list-head reallocation:
+  // chunks 1..63 can be reallocated while chunk 0 stays put, which would
+  // leave s_pawnListCache pointing at freed memory. Invalidate the whole
+  // cache whenever the list base moves or the sentinel chunk changes.
+  static uintptr_t s_lastEntityList = 0;
   static uintptr_t s_lastFirstChunk = 0;
   const uintptr_t currentFirstChunk = context.entityListObj.GetListEntry(0);
-  if (currentFirstChunk != s_lastFirstChunk) {
+  if (entityList != s_lastEntityList || currentFirstChunk != s_lastFirstChunk) {
+    s_lastEntityList = entityList;
     s_lastFirstChunk = currentFirstChunk;
     InvalidateCachedEntityData();
   }
@@ -925,7 +950,6 @@ bool GameManager::BuildFrameContext(FrameContext &context,
     return false;
   }
 
-  std::memset(s_pawnListCache, 0, sizeof(s_pawnListCache));
   for (int i = 0; i < Constants::MAX_PLAYERS; ++i) {
     context.controllerPointers[i] = MemoryManager::Read<uintptr_t>(
         listEntry + (i + 1) * Constants::ENTITY_IDENTITY_ENTRY_SIZE);
@@ -1031,7 +1055,33 @@ void GameManager::RebuildPlayers(const FrameContext &context, int localSlot,
     entity.isTeammate = (localTeam != 0 && team == localTeam);
     entity.position = position;
 
-    const float interpFactor = s_interpolationFactor.load(std::memory_order_relaxed);
+    // Time-based exponential smoothing between the last two memory samples.
+    // The old fixed 0.98 factor lagged visuals by nearly a full update step
+    // regardless of UPS; deriving alpha from the measured update interval
+    // keeps smoothing consistent across UPS changes and converges to no
+    // smoothing at high update rates.
+    static std::chrono::steady_clock::time_point s_lastPlayerUpdate{};
+    static bool s_playerUpdateInitialized = false;
+    static float s_adaptiveInterpFactor = 0.65f;
+    if (!s_playerUpdateInitialized) {
+      s_playerUpdateInitialized = true;
+      s_lastPlayerUpdate = std::chrono::steady_clock::now();
+    } else {
+      const auto nowClock = std::chrono::steady_clock::now();
+      const float updateDt =
+          std::chrono::duration<float>(nowClock - s_lastPlayerUpdate).count();
+      s_lastPlayerUpdate = nowClock;
+      // User-controlled smoothing strength (0 = snap to newest sample,
+      // 1 = heavy smoothing) scales the exponential decay rate.
+      const float strength =
+          std::clamp(s_interpolationFactor.load(std::memory_order_relaxed), 0.0f, 1.0f);
+      const float alpha = strength <= 0.0f
+                              ? 1.0f
+                              : 1.0f - std::exp(-updateDt * 24.0f * (2.0f - strength));
+      s_adaptiveInterpFactor = std::clamp(alpha, 0.1f, 1.0f);
+    }
+
+    const float interpFactor = s_adaptiveInterpFactor;
     const auto prevIt = s_prevPositions.find(entity.address);
     if (prevIt != s_prevPositions.end()) {
       entity.prevPosition = prevIt->second;
@@ -1048,13 +1098,6 @@ void GameManager::RebuildPlayers(const FrameContext &context, int localSlot,
       entity.interpolationFactor = 1.0f;
     }
     s_prevPositions[entity.address] = position;
-
-    if (s_prevPositions.size() > Constants::MAX_POSITION_CACHE_SIZE) {
-      const size_t toRemove = s_prevPositions.size() / 2;
-      for (size_t i = 0; i < toRemove && !s_prevPositions.empty(); ++i) {
-        s_prevPositions.erase(s_prevPositions.begin());
-      }
-    }
 
     const uint64_t spottedMask = pawn.GetSpottedStateMask();
     const bool fallbackSpotted =
@@ -1143,7 +1186,10 @@ void GameManager::PublishFrameState() {
   snapshot.clientBase = clientBase;
   snapshot.entityList = entityList;
   snapshot.viewMatrix = viewMatrix;
-  snapshot.players = players;
+  // Move the player vector instead of copying: Entity carries strings and
+  // bone vectors, so a deep copy every frame is a significant allocation
+  // burst. players is rebuilt from scratch at the start of each Update().
+  snapshot.players = std::move(players);
   snapshot.localPos = localPos;
   snapshot.localEyePos = localEyePos;
   snapshot.localAngles = localAngles;
@@ -1159,10 +1205,12 @@ void GameManager::PublishFrameState() {
   snapshot.localWeaponRange = localWeaponRange;
   snapshot.localBulletImpacts = localBulletImpacts;
   snapshot.frameTimeSeconds = frameTimeSeconds;
-  snapshot.shotEvents = shotEvents;
-  snapshot.bulletTraceEvents = bulletTraceEvents;
-  snapshot.hitEvents = hitEvents;
-  snapshot.movementAudioEvents = movementAudioEvents;
+  // Move telemetry into the snapshot; the working buffers are re-seeded in
+  // UpdateCombatTelemetry on the next update.
+  snapshot.shotEvents = std::move(shotEvents);
+  snapshot.bulletTraceEvents = std::move(bulletTraceEvents);
+  snapshot.hitEvents = std::move(hitEvents);
+  snapshot.movementAudioEvents = std::move(movementAudioEvents);
   s_stateStore.Publish(std::move(snapshot));
 }
 

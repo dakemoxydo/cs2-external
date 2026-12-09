@@ -24,6 +24,5 @@ private:
   uint64_t pauseUntil_ = 0;
   std::mt19937 rng_{std::random_device{}()};
   std::uniform_real_distribution<float> noiseDist_{-0.5f, 0.5f};
-  std::uniform_int_distribution<int> microDelayDist_{0, 9};
 };
 } // namespace Features

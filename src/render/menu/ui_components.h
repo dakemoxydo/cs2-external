@@ -2,6 +2,27 @@
 #include <imgui.h>
 
 namespace UI {
+template <typename Left, typename Right>
+void SettingsColumns(Left left, Right right) {
+  const float width = ImGui::GetContentRegionAvail().x;
+  const float gap = ImGui::GetStyle().ItemSpacing.x;
+  const bool twoColumns = width >= 620.0f;
+  if (ImGui::BeginChild("SettingsLeft", ImVec2(twoColumns ? (width - gap) * 0.5f : 0.0f, 0.0f))) {
+    left();
+    if (!twoColumns) {
+      right();
+    }
+  }
+  ImGui::EndChild();
+  if (twoColumns) {
+    ImGui::SameLine(0.0f, gap);
+    if (ImGui::BeginChild("SettingsRight")) {
+      right();
+    }
+    ImGui::EndChild();
+  }
+}
+
 bool BeginCard(const char *id, ImVec2 size = ImVec2(0, 0));
 void EndCard();
 void SectionHeader(const char *title, const char *description = nullptr);

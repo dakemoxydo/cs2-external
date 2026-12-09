@@ -22,7 +22,7 @@ void RenderAimbotCoreCard(Config::GlobalSettings &settings) {
   UI::SectionHeader("Legitbot", "Primary aim assist controls.");
 
   bool aimbotEnabled = settings.aimbot.enabled;
-  if (UI::SettingToggle("Master Enable", &aimbotEnabled)) {
+  if (UI::SettingToggle("Aimbot", &aimbotEnabled)) {
     Commit([&](auto &state) { state.aimbot.enabled = aimbotEnabled; });
     settings.aimbot.enabled = aimbotEnabled;
   }
@@ -127,7 +127,7 @@ void RenderTriggerbotCard(Config::GlobalSettings &settings) {
   UI::SectionHeader("Triggerbot", "Reaction timing and shot release logic.");
 
   bool triggerbotEnabled = settings.triggerbot.enabled;
-  if (UI::SettingToggle("Master Enable", &triggerbotEnabled)) {
+  if (UI::SettingToggle("Triggerbot", &triggerbotEnabled)) {
     Commit([&](auto &state) { state.triggerbot.enabled = triggerbotEnabled; });
     settings.triggerbot.enabled = triggerbotEnabled;
   }
@@ -197,7 +197,7 @@ void RenderRcsCoreCard(Config::GlobalSettings &settings) {
   UI::SectionHeader("Recoil Control", "Compensation strength and activation.");
 
   bool rcsEnabled = settings.rcs.enabled;
-  if (UI::SettingToggle("Master Enable", &rcsEnabled)) {
+  if (UI::SettingToggle("Recoil control", &rcsEnabled)) {
     Commit([&](auto &state) { state.rcs.enabled = rcsEnabled; });
     settings.rcs.enabled = rcsEnabled;
   }
@@ -256,34 +256,27 @@ void RenderRcsResponseCard(Config::GlobalSettings &settings) {
 } // namespace
 
 void RenderTabLegit(int subTab) {
-  const float gap = 14.0f;
-  const float totalWidth = ImGui::GetContentRegionAvail().x;
-  const float columnWidth = (totalWidth - gap) * 0.5f;
   Config::GlobalSettings settings = Config::CopySettings();
 
-  ImGui::BeginChild("LegitLeftColumn", ImVec2(columnWidth, 0.0f), false,
-                    ImGuiWindowFlags_None);
-  if (subTab == 0) {
-    RenderAimbotCoreCard(settings);
-  } else if (subTab == 1) {
-    RenderTriggerbotCard(settings);
-  } else {
-    RenderRcsCoreCard(settings);
-  }
-  ImGui::EndChild();
-
-  ImGui::SameLine(0.0f, gap);
-
-  ImGui::BeginChild("LegitRightColumn", ImVec2(0.0f, 0.0f), false,
-                    ImGuiWindowFlags_None);
-  if (subTab == 0) {
-    RenderAimbotRulesCard(settings);
-  } else if (subTab == 1) {
-    RenderTriggerbotAssistCard(settings);
-  } else {
-    RenderRcsResponseCard(settings);
-  }
-  ImGui::EndChild();
+  UI::SettingsColumns(
+      [&] {
+      if (subTab == 0) {
+        RenderAimbotCoreCard(settings);
+      } else if (subTab == 1) {
+        RenderTriggerbotCard(settings);
+      } else {
+        RenderRcsCoreCard(settings);
+      }
+      },
+      [&] {
+      if (subTab == 0) {
+        RenderAimbotRulesCard(settings);
+      } else if (subTab == 1) {
+        RenderTriggerbotAssistCard(settings);
+      } else {
+        RenderRcsResponseCard(settings);
+      }
+      });
 }
 
 } // namespace Render

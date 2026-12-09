@@ -20,7 +20,7 @@ ImVec4 AccentForTheme(int theme) {
   case 6:
     return ImVec4(0.45f, 0.95f, 0.55f, 1.0f);
   default:
-    return ImVec4(0.29f, 0.62f, 1.00f, 1.0f);
+    return ImVec4(0.99f, 0.74f, 0.36f, 1.0f);
   }
 }
 
@@ -33,10 +33,10 @@ void ApplyMenuTheme(int theme) {
   const ImVec4 accentSoft = ImVec4(accent.x, accent.y, accent.z, 0.18f);
   const ImVec4 accentMid = ImVec4(accent.x, accent.y, accent.z, 0.45f);
 
-  style.WindowPadding = ImVec2(16.0f, 16.0f);
+  style.WindowPadding = ImVec2(14.0f, 14.0f);
   style.FramePadding = ImVec2(10.0f, 7.0f);
   style.CellPadding = ImVec2(10.0f, 8.0f);
-  style.ItemSpacing = ImVec2(10.0f, 8.0f);
+  style.ItemSpacing = ImVec2(12.0f, 8.0f);
   style.ItemInnerSpacing = ImVec2(8.0f, 6.0f);
   style.ScrollbarSize = 8.0f;
   style.GrabMinSize = 24.0f;
@@ -55,17 +55,17 @@ void ApplyMenuTheme(int theme) {
   style.PopupBorderSize = 1.0f;
   style.TabBorderSize = 0.0f;
 
-  colors[ImGuiCol_Text] = ImVec4(1.00f, 1.00f, 1.00f, 1.00f);
-  colors[ImGuiCol_TextDisabled] = ImVec4(0.49f, 0.51f, 0.56f, 1.00f);
-  colors[ImGuiCol_WindowBg] = ImVec4(0.055f, 0.060f, 0.075f, 0.995f);
-  colors[ImGuiCol_ChildBg] = ImVec4(0.095f, 0.105f, 0.130f, 1.00f);
-  colors[ImGuiCol_PopupBg] = ImVec4(0.105f, 0.115f, 0.145f, 0.99f);
-  colors[ImGuiCol_Border] = ImVec4(0.19f, 0.21f, 0.26f, 0.82f);
+  colors[ImGuiCol_Text] = ImVec4(0.93f, 0.95f, 0.94f, 1.00f);
+  colors[ImGuiCol_TextDisabled] = ImVec4(0.63f, 0.70f, 0.72f, 1.00f);
+  colors[ImGuiCol_WindowBg] = ImVec4(0.092f, 0.126f, 0.148f, 1.00f);
+  colors[ImGuiCol_ChildBg] = ImVec4(0.12f, 0.16f, 0.18f, 1.00f);
+  colors[ImGuiCol_PopupBg] = ImVec4(0.14f, 0.18f, 0.20f, 1.00f);
+  colors[ImGuiCol_Border] = ImVec4(0.23f, 0.30f, 0.32f, 1.00f);
   colors[ImGuiCol_BorderShadow] = ImVec4(0.00f, 0.00f, 0.00f, 0.00f);
 
-  colors[ImGuiCol_FrameBg] = ImVec4(0.135f, 0.145f, 0.180f, 1.00f);
-  colors[ImGuiCol_FrameBgHovered] = ImVec4(0.165f, 0.180f, 0.220f, 1.00f);
-  colors[ImGuiCol_FrameBgActive] = ImVec4(0.195f, 0.215f, 0.265f, 1.00f);
+  colors[ImGuiCol_FrameBg] = ImVec4(0.16f, 0.22f, 0.25f, 1.00f);
+  colors[ImGuiCol_FrameBgHovered] = ImVec4(0.20f, 0.27f, 0.29f, 1.00f);
+  colors[ImGuiCol_FrameBgActive] = ImVec4(0.22f, 0.30f, 0.32f, 1.00f);
   colors[ImGuiCol_TitleBg] = ImVec4(0.10f, 0.10f, 0.12f, 1.00f);
   colors[ImGuiCol_TitleBgActive] = ImVec4(0.10f, 0.10f, 0.12f, 1.00f);
   colors[ImGuiCol_MenuBarBg] = ImVec4(0.10f, 0.10f, 0.12f, 1.00f);
@@ -73,8 +73,8 @@ void ApplyMenuTheme(int theme) {
   colors[ImGuiCol_Button] = accentSoft;
   colors[ImGuiCol_ButtonHovered] = accentMid;
   colors[ImGuiCol_ButtonActive] = accent;
-  colors[ImGuiCol_Header] = ImVec4(0.15f, 0.16f, 0.20f, 1.00f);
-  colors[ImGuiCol_HeaderHovered] = ImVec4(0.18f, 0.20f, 0.25f, 1.00f);
+  colors[ImGuiCol_Header] = ImVec4(0.19f, 0.26f, 0.28f, 1.00f);
+  colors[ImGuiCol_HeaderHovered] = ImVec4(0.22f, 0.29f, 0.31f, 1.00f);
   colors[ImGuiCol_HeaderActive] = accentMid;
   colors[ImGuiCol_CheckMark] = accent;
   colors[ImGuiCol_SliderGrab] = accentMid;
@@ -87,7 +87,7 @@ void ApplyMenuTheme(int theme) {
   colors[ImGuiCol_ResizeGripActive] = accent;
   colors[ImGuiCol_Tab] = ImVec4(0.12f, 0.12f, 0.14f, 1.00f);
   colors[ImGuiCol_TabHovered] = accentSoft;
-  colors[ImGuiCol_TabActive] = ImVec4(0.15f, 0.16f, 0.20f, 1.00f);
+  colors[ImGuiCol_TabActive] = ImVec4(0.20f, 0.26f, 0.28f, 1.00f);
   colors[ImGuiCol_PlotHistogram] = accent;
   colors[ImGuiCol_PlotHistogramHovered] = accent;
   colors[ImGuiCol_NavHighlight] = accentMid;

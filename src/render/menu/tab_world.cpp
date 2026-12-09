@@ -253,30 +253,23 @@ void RenderAlertsCard(Config::GlobalSettings &settings) {
 } // namespace
 
 void RenderTabWorld(int subTab) {
-  const float gap = 14.0f;
-  const float totalWidth = ImGui::GetContentRegionAvail().x;
-  const float columnWidth = (totalWidth - gap) * 0.5f;
   Config::GlobalSettings settings = Config::CopySettings();
 
-  ImGui::BeginChild("WorldLeftColumn", ImVec2(columnWidth, 0.0f), false,
-                    ImGuiWindowFlags_None);
-  if (subTab == 0) {
-    RenderRadarCard(settings);
-  } else {
-    RenderSoundEspCard(settings);
-  }
-  ImGui::EndChild();
-
-  ImGui::SameLine(0.0f, gap);
-
-  ImGui::BeginChild("WorldRightColumn", ImVec2(0.0f, 0.0f), false,
-                    ImGuiWindowFlags_None);
-  if (subTab == 0) {
-    RenderRadarColorsCard(settings);
-  } else {
-    RenderAlertsCard(settings);
-  }
-  ImGui::EndChild();
+  UI::SettingsColumns(
+      [&] {
+      if (subTab == 0) {
+        RenderRadarCard(settings);
+      } else {
+        RenderSoundEspCard(settings);
+      }
+      },
+      [&] {
+      if (subTab == 0) {
+        RenderRadarColorsCard(settings);
+      } else {
+        RenderAlertsCard(settings);
+      }
+      });
 }
 
 } // namespace Render

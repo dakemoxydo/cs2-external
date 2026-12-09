@@ -18,6 +18,8 @@ HWND Overlay::hwnd = nullptr;
 HWND Overlay::hwndCS2 = nullptr;
 int Overlay::gameWidth = 0;
 int Overlay::gameHeight = 0;
+int Overlay::trackedX = 0;
+int Overlay::trackedY = 0;
 static constexpr const char* kOverlayClassName = "CS2OverlayWindow";
 static constexpr const char* kOverlayWindowName = "CS2 Overlay";
 static bool s_classRegistered = false;
@@ -59,11 +61,9 @@ bool Overlay::FindCS2Window() {
 
         if (data.hwnd) {
             hwndCS2 = data.hwnd;
-            gameWidth = data.rc.right - data.rc.left;
-            gameHeight = data.rc.bottom - data.rc.top;
             char msg[256];
             snprintf(msg, sizeof(msg), "[+] CS2 window found (PID match): %dx%d at (%d,%d)\n",
-                     gameWidth, gameHeight, data.rc.left, data.rc.top);
+                     data.rc.right - data.rc.left, data.rc.bottom - data.rc.top, data.rc.left, data.rc.top);
             std::cout << msg;
             return true;
         }
@@ -81,18 +81,18 @@ bool Overlay::FindCS2Window() {
         if (hwndCS2) {
             RECT rc;
             if (GetWindowRect(hwndCS2, &rc)) {
-                gameWidth = rc.right - rc.left;
-                gameHeight = rc.bottom - rc.top;
                 char msg[256];
                 snprintf(msg, sizeof(msg), "[+] CS2 window found (title): %dx%d at (%d,%d)\n",
-                         gameWidth, gameHeight, rc.left, rc.top);
+                         rc.right - rc.left, rc.bottom - rc.top, rc.left, rc.top);
                 std::cout << msg;
                 return true;
             }
         }
     }
 
-    // Last resort: partial title match
+    // Last resort: partial title match. Prefer the largest visible window,
+    // the same rule the PID path uses, instead of the first hit (which can
+    // be a small helper window).
     struct EnumData2 {
         HWND hwnd;
         RECT rc;
@@ -103,10 +103,18 @@ bool Overlay::FindCS2Window() {
         EnumData2* pData = reinterpret_cast<EnumData2*>(lParam);
         char title[256];
         if (GetWindowTextA(hEnum, title, sizeof(title)) > 0) {
-            if (strstr(title, "Counter-Strike") != nullptr) {
-                pData->hwnd = hEnum;
-                GetWindowRect(hEnum, &pData->rc);
-                return FALSE;
+            if (strstr(title, "Counter-Strike") != nullptr &&
+                IsWindowVisible(hEnum) && GetWindow(hEnum, GW_OWNER) == nullptr) {
+                RECT rc = {0, 0, 0, 0};
+                if (GetWindowRect(hEnum, &rc)) {
+                    int area = (rc.right - rc.left) * (rc.bottom - rc.top);
+                    int bestArea = (pData->rc.right - pData->rc.left) *
+                                   (pData->rc.bottom - pData->rc.top);
+                    if (pData->hwnd == nullptr || area > bestArea) {
+                        pData->hwnd = hEnum;
+                        pData->rc = rc;
+                    }
+                }
             }
         }
         return TRUE;
@@ -114,34 +122,31 @@ bool Overlay::FindCS2Window() {
 
     if (data2.hwnd) {
         hwndCS2 = data2.hwnd;
-        gameWidth = data2.rc.right - data2.rc.left;
-        gameHeight = data2.rc.bottom - data2.rc.top;
         char msg[256];
         snprintf(msg, sizeof(msg), "[+] CS2 window found (partial): %dx%d at (%d,%d)\n",
-                 gameWidth, gameHeight, data2.rc.left, data2.rc.top);
+                 data2.rc.right - data2.rc.left, data2.rc.bottom - data2.rc.top, data2.rc.left, data2.rc.top);
         std::cout << msg;
         return true;
     }
 
-    std::cout << "[-] CS2 window not found!\n";
     return false;
 }
 
 bool Overlay::Create() {
-    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-
     if (hwnd) {
         return true;
     }
 
+    static const bool dpiConfigured =
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    (void)dpiConfigured;
     if (!FindCS2Window()) {
-        std::cout << "[-] Cannot create overlay: CS2 window not found!\n";
         return false;
     }
 
     WNDCLASSEXA wc = {
         sizeof(WNDCLASSEXA),
-        CS_CLASSDC,
+        0,
         WndProc,
         0L,
         0L,
@@ -163,18 +168,16 @@ bool Overlay::Create() {
     }
 
     RECT clientRect{};
-    GetClientRect(hwndCS2, &clientRect);
-    POINT origin{clientRect.left, clientRect.top};
-    ClientToScreen(hwndCS2, &origin);
-    int overlayX = origin.x;
-    int overlayY = origin.y;
-    int overlayW = clientRect.right - clientRect.left;
-    int overlayH = clientRect.bottom - clientRect.top;
-    if (overlayW <= 0 || overlayH <= 0) {
-        UnregisterClassA(kOverlayClassName, wc.hInstance);
-        s_classRegistered = false;
+    POINT origin{};
+    if (!GetClientRect(hwndCS2, &clientRect) || !ClientToScreen(hwndCS2, &origin) ||
+        clientRect.right <= clientRect.left || clientRect.bottom <= clientRect.top) {
+        Destroy();
         return false;
     }
+    const int overlayX = origin.x;
+    const int overlayY = origin.y;
+    const int overlayW = clientRect.right - clientRect.left;
+    const int overlayH = clientRect.bottom - clientRect.top;
 
     hwnd = CreateWindowExA(WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED,
                            wc.lpszClassName, kOverlayWindowName, WS_POPUP,
@@ -182,7 +185,10 @@ bool Overlay::Create() {
                            wc.hInstance, nullptr);
 
     if (!hwnd) {
-        UnregisterClassA(wc.lpszClassName, wc.hInstance);
+        if (s_classRegistered) {
+            UnregisterClassA(wc.lpszClassName, wc.hInstance);
+            s_classRegistered = false;
+        }
         return false;
     }
 
@@ -197,10 +203,14 @@ bool Overlay::Create() {
     MARGINS margins = {-1};
     DwmExtendFrameIntoClientArea(hwnd, &margins);
 
-    ShowWindow(hwnd, SW_SHOWDEFAULT);
+    if (!IsIconic(hwndCS2) && IsWindowVisible(hwndCS2)) {
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
     UpdateWindow(hwnd);
     gameWidth = overlayW;
     gameHeight = overlayH;
+    trackedX = overlayX;
+    trackedY = overlayY;
 
     char msg[256];
     snprintf(msg, sizeof(msg), "[+] Overlay created at (%d,%d) with size %dx%d\n",
@@ -210,51 +220,43 @@ bool Overlay::Create() {
     return true;
 }
 
-bool Overlay::UpdatePosition() {
-    if (!hwnd || !hwndCS2) return false;
-
-    if (!IsWindow(hwndCS2)) {
-        if (!FindCS2Window()) return false;
+Overlay::WindowState Overlay::UpdatePosition() {
+    if (!hwnd) {
+        return WindowState::Unavailable;
     }
 
-    RECT clientRect{};
-    if (!GetClientRect(hwndCS2, &clientRect)) return false;
-    POINT origin{clientRect.left, clientRect.top};
-    ClientToScreen(hwndCS2, &origin);
-
-    int curW = clientRect.right - clientRect.left;
-    int curH = clientRect.bottom - clientRect.top;
-    int curX = origin.x;
-    int curY = origin.y;
-    if (curW <= 0 || curH <= 0) return false;
-
-    static HWND trackedWindow = nullptr;
-    static int lastX = curX;
-    static int lastY = curY;
-    static int lastW = curW;
-    static int lastH = curH;
-    if (trackedWindow != hwndCS2) {
-        trackedWindow = hwndCS2;
-        lastX = curX;
-        lastY = curY;
-        lastW = curW;
-        lastH = curH;
+    RECT rect{};
+    POINT origin{};
+    const bool targetExists = IsWindow(hwndCS2) || FindCS2Window();
+    const bool hasClientArea = targetExists && IsWindowVisible(hwndCS2) &&
+                               !IsIconic(hwndCS2) && GetClientRect(hwndCS2, &rect) &&
+                               ClientToScreen(hwndCS2, &origin) &&
+                               rect.right > rect.left && rect.bottom > rect.top;
+    if (!hasClientArea) {
+        if (IsWindowVisible(hwnd)) {
+            ShowWindow(hwnd, SW_HIDE);
+        }
+        return WindowState::Unavailable;
     }
 
-    const bool sizeChanged = curW != lastW || curH != lastH;
-    const bool positionChanged = curX != lastX || curY != lastY;
-    if (sizeChanged || positionChanged) {
-        MoveWindow(hwnd, curX, curY, curW, curH, TRUE);
-        gameWidth = curW;
-        gameHeight = curH;
-        lastX = curX;
-        lastY = curY;
-        lastW = curW;
-        lastH = curH;
-        return sizeChanged;
+    const int width = rect.right - rect.left;
+    const int height = rect.bottom - rect.top;
+    const bool resized = width != gameWidth || height != gameHeight;
+    if (resized || origin.x != trackedX || origin.y != trackedY) {
+        const UINT flags = SWP_NOZORDER | SWP_NOACTIVATE | (resized ? 0u : SWP_NOSIZE);
+        if (!SetWindowPos(hwnd, nullptr, origin.x, origin.y, width, height, flags)) {
+            return WindowState::Unavailable;
+        }
+        gameWidth = width;
+        gameHeight = height;
+        trackedX = origin.x;
+        trackedY = origin.y;
     }
 
-    return false;
+    if (!IsWindowVisible(hwnd)) {
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
+    return resized ? WindowState::Resized : WindowState::Ready;
 }
 
 int Overlay::GetGameWidth() {
@@ -290,7 +292,9 @@ LRESULT CALLBACK Overlay::WndProc(HWND hWnd, UINT msg, WPARAM wParam,
   if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam))
     return 0;
 
-  if (msg == WM_DESTROY) {
+  // Only a close request should quit the render loop. Initialization can
+  // also destroy the window while preparing to retry.
+  if (msg == WM_CLOSE) {
     PostQuitMessage(0);
     return 0;
   }

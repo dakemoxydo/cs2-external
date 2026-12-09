@@ -1,9 +1,7 @@
 #include "menu.h"
 #include "../overlay/overlay.h"
 #include "config/settings.h"
-#include "features/chams/chams.h"
 #include "features/esp/esp_config.h"
-#include "features/feature_manager.h"
 #include "menu_theme.h"
 #include "tab_legit.h"
 #include "tab_misc.h"
@@ -11,11 +9,8 @@
 #include "tab_visuals.h"
 #include "tab_world.h"
 #include "../renderer/imgui_manager.h"
-#include "ui_components.h"
 #include <algorithm>
 #include <array>
-#include <cmath>
-#include <cfloat>
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <windows.h>
@@ -35,28 +30,13 @@ enum class MenuSection : int {
   Settings = 4,
 };
 
-struct PreviewRenderCallbackData {
-  float x = 0.0f;
-  float y = 0.0f;
-  float width = 0.0f;
-  float height = 0.0f;
-  bool teammate = false;
-};
-
 static MenuSection s_currentSection = MenuSection::Visuals;
-static int s_lastAppliedTheme = -1;
 static int s_previewAffinity = 0;
 static bool s_previewExpanded = true;
 static std::array<int, 5> s_subTabs = {0, 0, 0, 0, 0};
 
-constexpr float kFrameRadius = 12.0f;
-constexpr float kPanelGap = 16.0f;
-constexpr float kSidebarWidth = 184.0f;
-constexpr float kPreviewWidth = 272.0f;
-constexpr float kHeaderHeight = 80.0f;
-constexpr float kPreviewTabWidth = 90.0f;
-constexpr float kPreviewTabHeight = 22.0f;
-constexpr float kPreviewGridStep = 24.0f;
+constexpr float kSidebarWidth = 156.0f;
+constexpr float kPreviewWidth = 232.0f;
 
 void RestoreOverlayTransparency() {
   HWND hwnd = Render::Overlay::GetWindowHandle();
@@ -72,74 +52,31 @@ int SectionIndex(MenuSection section) {
   return static_cast<int>(section);
 }
 
-const char *GetThemeName(int theme) {
-  switch (theme) {
-  case 1:
-    return "Blood";
-  case 2:
-    return "Cyber";
-  case 3:
-    return "Lavender";
-  case 4:
-    return "Gold";
-  case 5:
-    return "Mono";
-  case 6:
-    return "Toxic";
-  default:
-    return "Midnight";
-  }
-}
-
 const char *GetSectionLabel(MenuSection section) {
   switch (section) {
   case MenuSection::Legitbot:
-    return "Legitbot";
+    return "Combat";
   case MenuSection::Visuals:
     return "Visuals";
   case MenuSection::World:
     return "World";
   case MenuSection::Misc:
-    return "Misc";
+    return "Utilities";
   default:
     return "Settings";
   }
 }
 
-const char *GetSectionDescription(MenuSection section) {
-  switch (section) {
-  case MenuSection::Legitbot:
-    return "Combat controls";
-  case MenuSection::Visuals:
-    return "Player ESP";
-  case MenuSection::World:
-    return "Radar and sound";
-  case MenuSection::Misc:
-    return "Overlay tools";
-  default:
-    return "Configs and system";
-  }
-}
-
-const char *GetPreviewTitle(MenuSection section) {
-  switch (section) {
-  case MenuSection::World:
-    return "World Preview";
-  default:
-    return "ESP Preview";
-  }
-}
-
-bool ShouldShowPreview(MenuSection section) {
-  return section == MenuSection::Visuals || section == MenuSection::World;
+bool HasPreview(MenuSection section) {
+  return section == MenuSection::Visuals && s_subTabs[SectionIndex(section)] == 0;
 }
 
 void GetSubTabs(MenuSection section, const char *const *&labels, int &count) {
-  static const char *kLegit[] = {"AIMBOT", "TRIGGER", "RCS"};
-  static const char *kVisuals[] = {"ESP", "EFFECTS"};
-  static const char *kWorld[] = {"RADAR", "SOUND"};
-  static const char *kMisc[] = {"CROSSHAIR"};
-  static const char *kSettings[] = {"CONFIGS", "SYSTEM"};
+  static const char *kLegit[] = {"Aimbot", "Triggerbot", "Recoil"};
+  static const char *kVisuals[] = {"Players", "Effects"};
+  static const char *kWorld[] = {"Radar", "Sound"};
+  static const char *kMisc[] = {"Crosshair"};
+  static const char *kSettings[] = {"Profiles", "System"};
 
   switch (section) {
   case MenuSection::Legitbot:
@@ -165,181 +102,43 @@ void GetSubTabs(MenuSection section, const char *const *&labels, int &count) {
   }
 }
 
-void DrawAppFrame(ImDrawList *drawList, const ImVec2 &pos, const ImVec2 &size,
-                  const ImVec4 &accent) {
-  const ImU32 outer = ImGui::GetColorU32(ImVec4(0.07f, 0.07f, 0.08f, 0.985f));
-  const ImU32 sidebar = ImGui::GetColorU32(ImVec4(0.06f, 0.06f, 0.07f, 1.0f));
-  const ImU32 border = ImGui::GetColorU32(ImVec4(0.18f, 0.19f, 0.22f, 1.0f));
-  const ImU32 accentBar =
-      ImGui::GetColorU32(ImVec4(accent.x, accent.y, accent.z, 0.95f));
-
-  drawList->AddRectFilled(pos, ImVec2(pos.x + size.x, pos.y + size.y), outer,
-                          kFrameRadius);
-  drawList->AddRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), border,
-                    kFrameRadius, 0, 1.0f);
-  drawList->AddRectFilled(pos,
-                          ImVec2(pos.x + kSidebarWidth + 10.0f, pos.y + size.y),
-                          sidebar, kFrameRadius,
-                          ImDrawFlags_RoundCornersTopLeft |
-                              ImDrawFlags_RoundCornersBottomLeft);
-  drawList->AddLine(ImVec2(pos.x + kSidebarWidth + 10.0f, pos.y + 1.0f),
-                    ImVec2(pos.x + kSidebarWidth + 10.0f, pos.y + size.y - 1.0f),
-                    border, 1.0f);
-  drawList->AddRectFilled(ImVec2(pos.x + 1.0f, pos.y + 1.0f),
-                          ImVec2(pos.x + 4.0f, pos.y + size.y - 1.0f), accentBar,
-                          kFrameRadius,
-                          ImDrawFlags_RoundCornersTopLeft |
-                              ImDrawFlags_RoundCornersBottomLeft);
-
-  // Keep the canvas quiet: controls and content carry the hierarchy.
+void DrawHeading(const char *text, float size) {
+  ImGui::PushFont(ImGuiManager::GetSemiboldFont(), size);
+  ImGui::TextUnformatted(text);
+  ImGui::PopFont();
 }
 
-void DrawSidebarBrand() {
-  if (ImFont *font = Render::ImGuiManager::GetSemiboldFont()) {
-    ImGui::PushFont(font);
+void DrawSidebar(float width) {
+  ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.074f, 0.102f, 0.121f, 1.0f));
+  if (ImGui::BeginChild("Navigation", ImVec2(width, 0.0f),
+                        ImGuiChildFlags_AlwaysUseWindowPadding)) {
+    DrawHeading("Genesis", 24.0f);
+    ImGui::TextDisabled("CS2 overlay");
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    constexpr MenuSection sections[] = {
+        MenuSection::Visuals, MenuSection::World, MenuSection::Legitbot,
+        MenuSection::Misc, MenuSection::Settings,
+    };
+    for (const MenuSection section : sections) {
+      if (ImGui::Selectable(GetSectionLabel(section), s_currentSection == section,
+                            ImGuiSelectableFlags_None, ImVec2(0.0f, 32.0f))) {
+        s_currentSection = section;
+      }
+    }
+
+    const float footerY = ImGui::GetWindowHeight() - 68.0f;
+    if (ImGui::GetCursorPosY() < footerY) {
+      ImGui::SetCursorPosY(footerY);
+    }
+    ImGui::Separator();
+    ImGui::TextDisabled("Insert  Menu");
+    ImGui::TextDisabled("End     Exit");
   }
-  ImGui::TextColored(ImVec4(0.22f, 0.53f, 1.0f, 1.0f), "G");
-  ImGui::SameLine(0.0f, 6.0f);
-  ImGui::TextColored(ImVec4(0.94f, 0.96f, 0.99f, 1.0f), "ENESIS");
-  if (Render::ImGuiManager::GetSemiboldFont()) {
-    ImGui::PopFont();
-  }
-}
-
-void DrawSidebarGroupLabel(const char *label) {
-  ImGui::Dummy(ImVec2(0.0f, 10.0f));
-  ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.40f, 0.42f, 0.48f, 1.0f));
-  ImGui::TextUnformatted(label);
-  ImGui::PopStyleColor();
-  ImGui::Dummy(ImVec2(0.0f, 4.0f));
-}
-
-bool DrawSidebarEntry(MenuSection section) {
-  ImGuiWindow *window = ImGui::GetCurrentWindow();
-  if (window->SkipItems) {
-    return false;
-  }
-
-  const ImGuiStyle &style = ImGui::GetStyle();
-  const bool selected = s_currentSection == section;
-  const char *label = GetSectionLabel(section);
-  const char *hint = GetSectionDescription(section);
-  const ImGuiID id = window->GetID(label);
-  const ImVec2 pos = window->DC.CursorPos;
-  const float height = 52.0f;
-  const ImRect bb(pos,
-                  ImVec2(pos.x + ImGui::GetContentRegionAvail().x, pos.y + height));
-
-  ImGui::ItemSize(bb, style.FramePadding.y);
-  if (!ImGui::ItemAdd(bb, id)) {
-    return false;
-  }
-
-  bool hovered = false;
-  bool held = false;
-  const bool pressed = ImGui::ButtonBehavior(bb, id, &hovered, &held);
-
-  const ImVec4 accent = style.Colors[ImGuiCol_ButtonActive];
-  const ImU32 bg = ImGui::GetColorU32(
-      selected ? ImVec4(0.15f, 0.16f, 0.19f, 0.95f)
-               : hovered ? ImVec4(0.12f, 0.13f, 0.15f, 0.85f)
-                         : ImVec4(0.00f, 0.00f, 0.00f, 0.0f));
-  window->DrawList->AddRectFilled(bb.Min, bb.Max, bg, 6.0f);
-  ImGui::RenderNavHighlight(bb, id);
-  if (selected) {
-    window->DrawList->AddRectFilled(
-        ImVec2(bb.Min.x - 2.0f, bb.Min.y + 4.0f),
-        ImVec2(bb.Min.x + 1.5f, bb.Max.y - 4.0f), ImGui::GetColorU32(accent),
-        1.0f);
-  }
-
-  const ImVec4 labelColor =
-      selected ? ImVec4(1.0f, 1.0f, 1.0f, 1.0f) : ImVec4(0.72f, 0.74f, 0.78f, 0.96f);
-  const ImVec4 hintColor = selected ? ImVec4(0.53f, 0.69f, 1.0f, 0.85f)
-                                    : ImVec4(0.45f, 0.47f, 0.52f, 0.95f);
-  window->DrawList->AddText(ImVec2(bb.Min.x + 12.0f, bb.Min.y + 8.0f),
-                            ImGui::GetColorU32(labelColor), label);
-  window->DrawList->AddText(ImVec2(bb.Min.x + 12.0f, bb.Min.y + 25.0f),
-                            ImGui::GetColorU32(hintColor), hint);
-  return pressed;
-}
-
-void DrawSidebar(const Config::GlobalSettings &settings) {
-  ImGui::BeginChild("GenesisSidebar", ImVec2(kSidebarWidth, 0.0f), false,
-                    ImGuiWindowFlags_None);
-  DrawSidebarBrand();
-  ImGui::Dummy(ImVec2(0.0f, 22.0f));
-
-  DrawSidebarGroupLabel("COMBAT");
-  if (DrawSidebarEntry(MenuSection::Legitbot)) {
-    s_currentSection = MenuSection::Legitbot;
-  }
-
-  DrawSidebarGroupLabel("VISUALS");
-  if (DrawSidebarEntry(MenuSection::Visuals)) {
-    s_currentSection = MenuSection::Visuals;
-  }
-  if (DrawSidebarEntry(MenuSection::World)) {
-    s_currentSection = MenuSection::World;
-  }
-
-  DrawSidebarGroupLabel("OTHER");
-  if (DrawSidebarEntry(MenuSection::Misc)) {
-    s_currentSection = MenuSection::Misc;
-  }
-  if (DrawSidebarEntry(MenuSection::Settings)) {
-    s_currentSection = MenuSection::Settings;
-  }
-
-  ImGui::SetCursorPosY(ImGui::GetWindowHeight() - 86.0f);
-  ImGui::Separator();
-  ImGui::Dummy(ImVec2(0.0f, 6.0f));
-  ImGui::TextDisabled("Theme");
-  ImGui::Text("%s", GetThemeName(settings.misc.menuTheme));
-  ImGui::Dummy(ImVec2(0.0f, 4.0f));
-  ImGui::TextDisabled("Menu  INSERT");
-  ImGui::TextDisabled("Exit  END");
   ImGui::EndChild();
-}
-
-void DrawPreviewTabs() {
-  ImGuiStyle &style = ImGui::GetStyle();
-  const ImVec4 accent = style.Colors[ImGuiCol_ButtonActive];
-  const ImVec4 muted = style.Colors[ImGuiCol_TextDisabled];
-  const char *labels[] = {"ENEMIES", "TEAM"};
-
-  for (int i = 0; i < 2; ++i) {
-    if (i != 0) {
-      ImGui::SameLine(0.0f, 8.0f);
-    }
-    if (ImGui::InvisibleButton(labels[i],
-                               ImVec2(kPreviewTabWidth, kPreviewTabHeight))) {
-      s_previewAffinity = i;
-    }
-
-    ImVec2 min = ImGui::GetItemRectMin();
-    ImVec2 max = ImGui::GetItemRectMax();
-    ImDrawList *drawList = ImGui::GetWindowDrawList();
-    drawList->AddRectFilled(min, max,
-                            ImGui::GetColorU32(ImVec4(0.13f, 0.14f, 0.17f, 1.0f)),
-                            3.0f);
-    drawList->AddRect(min, max,
-                      ImGui::GetColorU32(ImVec4(0.21f, 0.23f, 0.27f, 1.0f)),
-                      3.0f, 0, 1.0f);
-    if (i == s_previewAffinity) {
-      drawList->AddLine(ImVec2(min.x, max.y + 3.0f),
-                        ImVec2(max.x, max.y + 3.0f), ImGui::GetColorU32(accent),
-                        2.0f);
-    }
-    const ImVec2 textSize = ImGui::CalcTextSize(labels[i]);
-    const ImVec2 textPos(min.x + (kPreviewTabWidth - textSize.x) * 0.5f,
-                         min.y + (kPreviewTabHeight - textSize.y) * 0.5f - 1.0f);
-    drawList->AddText(
-        textPos,
-        ImGui::GetColorU32(i == s_previewAffinity ? ImVec4(0.95f, 0.97f, 1.0f, 1.0f)
-                                                  : muted),
-        labels[i]);
-  }
+  ImGui::PopStyleColor();
 }
 
 void DrawBracketBox(ImDrawList *drawList, const ImVec2 &min, const ImVec2 &max,
@@ -357,51 +156,21 @@ void DrawBracketBox(ImDrawList *drawList, const ImVec2 &min, const ImVec2 &max,
   drawList->AddLine(ImVec2(max.x, max.y - len), max, col, 1.6f);
 }
 
-void DrawPreviewFigure(ImDrawList *drawList, const ImVec2 &center, float scale,
-                       const ImVec4 &accent) {
-  const ImU32 body = ImGui::GetColorU32(ImVec4(0.84f, 0.88f, 0.96f, 0.75f));
-  const ImU32 glow = ImGui::GetColorU32(ImVec4(accent.x, accent.y, accent.z, 0.22f));
-  const ImU32 line = ImGui::GetColorU32(ImVec4(accent.x, accent.y, accent.z, 0.85f));
-
-  drawList->AddCircleFilled(ImVec2(center.x, center.y - scale * 92.0f),
-                            scale * 22.0f, glow, 24);
-  drawList->AddCircleFilled(ImVec2(center.x, center.y - scale * 94.0f),
-                            scale * 18.0f, body, 24);
-  drawList->AddRectFilled(ImVec2(center.x - scale * 22.0f, center.y - scale * 64.0f),
-                          ImVec2(center.x + scale * 22.0f, center.y + scale * 26.0f),
-                          body, 16.0f);
-  drawList->AddLine(ImVec2(center.x - scale * 18.0f, center.y - scale * 42.0f),
-                    ImVec2(center.x - scale * 52.0f, center.y + scale * 10.0f), line,
-                    3.0f);
-  drawList->AddLine(ImVec2(center.x + scale * 18.0f, center.y - scale * 42.0f),
-                    ImVec2(center.x + scale * 56.0f, center.y + scale * 8.0f), line,
-                    3.0f);
-  drawList->AddLine(ImVec2(center.x - scale * 8.0f, center.y + scale * 26.0f),
-                    ImVec2(center.x - scale * 24.0f, center.y + scale * 98.0f), line,
-                    3.0f);
-  drawList->AddLine(ImVec2(center.x + scale * 8.0f, center.y + scale * 26.0f),
-                    ImVec2(center.x + scale * 26.0f, center.y + scale * 98.0f), line,
-                    3.0f);
-  drawList->AddCircleFilled(ImVec2(center.x - scale * 64.0f, center.y + scale * 34.0f),
-                            scale * 58.0f, glow, 36);
-}
-
-void RenderPreviewModelCallback(const ImDrawList *, const ImDrawCmd *cmd) {
-  auto *data = static_cast<PreviewRenderCallbackData *>(cmd->UserCallbackData);
-  if (!data) {
-    return;
-  }
-
-  if (auto *feature = Features::FeatureManager::GetFeature("Chams")) {
-    if (auto *chams = dynamic_cast<Features::Chams *>(feature)) {
-      chams->RenderPreview(data->x, data->y, data->width, data->height,
-                           data->teammate);
-    }
-  }
-}
-
-void DestroyPreviewCallbackData(const ImDrawList *, const ImDrawCmd *cmd) {
-  delete static_cast<PreviewRenderCallbackData *>(cmd->UserCallbackData);
+void DrawPreviewFigure(ImDrawList *drawList, const ImVec2 &center, float scale) {
+  const ImU32 body = IM_COL32(69, 92, 103, 255);
+  const ImU32 outline = IM_COL32(119, 151, 160, 255);
+  const auto point = [center, scale](float x, float y) {
+    return ImVec2(center.x + x * scale, center.y + y * scale);
+  };
+  const ImVec2 shoulders = point(0.0f, -72.0f);
+  const ImVec2 waist = point(0.0f, 18.0f);
+  drawList->AddCircleFilled(point(0.0f, -104.0f), 16.0f * scale, body);
+  drawList->AddCircle(point(0.0f, -104.0f), 16.0f * scale, outline);
+  drawList->AddRectFilled(point(-23.0f, -79.0f), point(23.0f, 22.0f), body, 9.0f * scale);
+  drawList->AddLine(shoulders, point(-48.0f, -3.0f), body, 15.0f * scale);
+  drawList->AddLine(shoulders, point(48.0f, -3.0f), body, 15.0f * scale);
+  drawList->AddLine(waist, point(-24.0f, 91.0f), body, 19.0f * scale);
+  drawList->AddLine(waist, point(24.0f, 91.0f), body, 19.0f * scale);
 }
 
 void DrawRectBox(ImDrawList *drawList, const ImVec2 &min, const ImVec2 &max,
@@ -485,82 +254,56 @@ void DrawPreviewEspOverlay(ImDrawList *drawList, const Config::GlobalSettings &s
   }
 }
 
-void DrawPreviewViewport(const Config::GlobalSettings &settings) {
-  ImGuiStyle &style = ImGui::GetStyle();
-  const ImVec4 accent = style.Colors[ImGuiCol_ButtonActive];
-  const ImVec2 panelPos = ImGui::GetCursorScreenPos();
-  const ImVec2 panelSize = ImGui::GetContentRegionAvail();
-  ImDrawList *drawList = ImGui::GetWindowDrawList();
+void DrawPreviewShell(const Config::GlobalSettings &settings) {
+  if (ImGui::BeginChild("PlayerPreview", ImVec2(kPreviewWidth, 0.0f),
+                        ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding)) {
+    DrawHeading("Player preview", 19.0f);
+    ImGui::TextDisabled(settings.esp.enabled ? "Player overlay on" : "Player overlay off");
 
-  drawList->AddRectFilled(panelPos,
-                          ImVec2(panelPos.x + panelSize.x, panelPos.y + panelSize.y),
-                          ImGui::GetColorU32(ImVec4(0.14f, 0.14f, 0.16f, 1.0f)), 0.0f);
-  drawList->AddRect(panelPos,
-                    ImVec2(panelPos.x + panelSize.x, panelPos.y + panelSize.y),
-                    ImGui::GetColorU32(ImVec4(0.24f, 0.25f, 0.28f, 1.0f)), 0.0f, 0,
-                    1.0f);
+    const float width = ImGui::GetContentRegionAvail().x;
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    const float buttonWidth = (width - gap) * 0.5f;
+    const char *labels[] = {"Enemy", "Team"};
+    for (int i = 0; i < 2; ++i) {
+      if (i > 0) {
+        ImGui::SameLine();
+      }
+      if (s_previewAffinity == i) {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonHovered));
+      }
+      const bool active = s_previewAffinity == i;
+      const bool pressed = ImGui::Button(labels[i], ImVec2(buttonWidth, 0.0f));
+      if (active) {
+        ImGui::PopStyleColor();
+      }
+      if (pressed) {
+        s_previewAffinity = i;
+      }
+    }
 
-  for (float x = panelPos.x + 18.0f; x < panelPos.x + panelSize.x;
-       x += kPreviewGridStep) {
-    drawList->AddLine(
-        ImVec2(x, panelPos.y + 48.0f),
-        ImVec2(x, panelPos.y + panelSize.y - 18.0f),
-        ImGui::GetColorU32(ImVec4(0.14f, 0.16f, 0.20f, 0.20f)), 1.0f);
-  }
-  for (float y = panelPos.y + 64.0f; y < panelPos.y + panelSize.y;
-       y += kPreviewGridStep) {
-    drawList->AddLine(
-        ImVec2(panelPos.x + 18.0f, y),
-        ImVec2(panelPos.x + panelSize.x - 18.0f, y),
-        ImGui::GetColorU32(ImVec4(0.14f, 0.16f, 0.20f, 0.18f)), 1.0f);
-  }
-
-  ImGui::SetCursorPos(
-      ImVec2(ImGui::GetCursorPosX() + 16.0f, ImGui::GetCursorPosY() + 12.0f));
-  DrawPreviewTabs();
-
-  const ImVec2 center(panelPos.x + panelSize.x * 0.50f, panelPos.y + panelSize.y * 0.58f);
-  const float scale = (std::min)(panelSize.x, panelSize.y) / 340.0f;
-  const ImVec2 previewMin(panelPos.x + 24.0f, panelPos.y + 62.0f);
-  const ImVec2 previewMax(panelPos.x + panelSize.x - 24.0f,
-                          panelPos.y + panelSize.y - 26.0f);
-
-  bool hasModelPreview = false;
-  if (auto *feature = Features::FeatureManager::GetFeature("Chams")) {
-    if (auto *chams = dynamic_cast<Features::Chams *>(feature)) {
-      hasModelPreview = chams->CanRenderPreview();
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    const ImVec2 size = ImGui::GetContentRegionAvail();
+    if (size.y >= 120.0f) {
+      ImGui::Dummy(size);
+      ImDrawList *draw = ImGui::GetWindowDrawList();
+      const ImVec2 end(pos.x + size.x, pos.y + size.y);
+      draw->PushClipRect(pos, end, true);
+      draw->AddRectFilled(pos, end, IM_COL32(17, 26, 34, 255), 8.0f);
+      const ImVec2 center(pos.x + size.x * 0.5f, pos.y + size.y * 0.49f);
+      const float scale = (std::min)(size.x / 216.0f, size.y / 420.0f);
+      for (float line = 24.0f; line < size.y - 12.0f; line += 24.0f) {
+        draw->AddLine(ImVec2(pos.x + 12.0f, pos.y + line),
+                      ImVec2(end.x - 12.0f, pos.y + line), IM_COL32(35, 51, 60, 255));
+      }
+      draw->AddLine(ImVec2(center.x, pos.y + 12.0f), ImVec2(center.x, end.y - 12.0f),
+                    IM_COL32(40, 62, 70, 255));
+      DrawPreviewFigure(draw, center, scale);
+      if (settings.esp.enabled && (s_previewAffinity == 0 || settings.esp.showTeammates)) {
+        DrawPreviewEspOverlay(draw, settings, center, scale);
+      }
+      draw->PopClipRect();
     }
   }
-
-  if (hasModelPreview) {
-    auto *callbackData = new PreviewRenderCallbackData{
-        previewMin.x, previewMin.y, previewMax.x - previewMin.x,
-        previewMax.y - previewMin.y, s_previewAffinity == 1};
-    drawList->AddCallback(RenderPreviewModelCallback, callbackData);
-    drawList->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
-    drawList->AddCallback(DestroyPreviewCallbackData, callbackData);
-  } else {
-    DrawPreviewFigure(drawList, center, scale, accent);
-  }
-
-  DrawPreviewEspOverlay(drawList, settings, center, scale);
-}
-
-void DrawPreviewShell(MenuSection section, const Config::GlobalSettings &settings) {
-  ImGui::BeginChild("PreviewShell", ImVec2(kPreviewWidth, 0.0f), false,
-                    ImGuiWindowFlags_None);
-  if (ImFont *font = Render::ImGuiManager::GetSemiboldFont()) {
-    ImGui::PushFont(font);
-    ImGui::TextColored(ImVec4(0.96f, 0.97f, 1.0f, 1.0f), "%s",
-                       GetPreviewTitle(section));
-    ImGui::PopFont();
-  } else {
-    ImGui::TextUnformatted(GetPreviewTitle(section));
-  }
-  ImGui::SameLine();
-  ImGui::TextDisabled("live preview");
-  ImGui::Dummy(ImVec2(0.0f, 8.0f));
-  DrawPreviewViewport(settings);
   ImGui::EndChild();
 }
 
@@ -568,90 +311,48 @@ void DrawSubTabBar(MenuSection section) {
   const char *const *labels = nullptr;
   int count = 0;
   GetSubTabs(section, labels, count);
-  const int sectionIndex = SectionIndex(section);
+  if (count < 2) {
+    return;
+  }
 
-  ImGuiStyle &style = ImGui::GetStyle();
-  const ImVec4 accent = style.Colors[ImGuiCol_ButtonActive];
-
-  for (int i = 0; i < count; ++i) {
-    if (i != 0) {
-      ImGui::SameLine(0.0f, 20.0f);
-      ImGui::TextDisabled("|");
-      ImGui::SameLine(0.0f, 20.0f);
+  int &selected = s_subTabs[SectionIndex(section)];
+  if (ImGui::BeginTabBar("SectionTabs")) {
+    for (int i = 0; i < count; ++i) {
+      if (ImGui::BeginTabItem(labels[i])) {
+        selected = i;
+        ImGui::EndTabItem();
+      }
     }
-
-    const ImVec2 tabSize(104.0f, 28.0f);
-    if (ImGui::InvisibleButton(labels[i], tabSize)) {
-      s_subTabs[sectionIndex] = i;
-    }
-    const ImVec2 min = ImGui::GetItemRectMin();
-    const ImVec2 max = ImGui::GetItemRectMax();
-    const bool active = s_subTabs[sectionIndex] == i;
-    ImGui::GetWindowDrawList()->AddText(
-        ImVec2(min.x, min.y + 5.0f),
-        ImGui::GetColorU32(active ? ImVec4(0.95f, 0.97f, 1.0f, 1.0f)
-                                  : ImVec4(0.52f, 0.54f, 0.58f, 1.0f)),
-        labels[i]);
-    if (active) {
-      ImGui::GetWindowDrawList()->AddLine(
-          ImVec2(min.x, max.y + 2.0f), ImVec2(max.x - 10.0f, max.y + 2.0f),
-          ImGui::GetColorU32(accent), 2.0f);
-    }
+    ImGui::EndTabBar();
   }
 }
 
-void DrawContentHeader(MenuSection section, const Config::GlobalSettings &settings) {
-  ImGui::BeginChild("ContentHeader", ImVec2(0.0f, kHeaderHeight), false,
-                    ImGuiWindowFlags_None);
+void DrawContentHeader(MenuSection section, bool previewFits) {
+  const ImVec2 start = ImGui::GetCursorPos();
+  const float right = start.x + ImGui::GetContentRegionAvail().x;
+  DrawHeading(GetSectionLabel(section), 26.0f);
+  const float spacing = ImGui::GetStyle().ItemSpacing.x;
+  constexpr float closeWidth = 60.0f;
+  constexpr float previewButtonWidth = 80.0f;
 
-  if (ImFont *font = Render::ImGuiManager::GetSemiboldFont()) {
-    ImGui::PushFont(font);
-    ImGui::TextColored(ImVec4(0.95f, 0.97f, 1.0f, 1.0f), "%s",
-                       GetSectionLabel(section));
-    ImGui::PopFont();
-  } else {
-    ImGui::TextUnformatted(GetSectionLabel(section));
-  }
-
-  ImGui::SameLine();
-  ImGui::TextDisabled("%s", GetSectionDescription(section));
-
-  const char *pacing = settings.performance.vsyncEnabled ? "VSync" : "Manual";
-  const float closeWidth = 28.0f;
-  const float statusWidth = ImGui::CalcTextSize(GetThemeName(settings.misc.menuTheme)).x +
-                            ImGui::CalcTextSize(pacing).x + 170.0f +
-                            (ShouldShowPreview(section) ? 92.0f : 0.0f);
-  ImGui::SetCursorPosX(
-      (std::max)(ImGui::GetCursorPosX(), ImGui::GetWindowWidth() - statusWidth));
-  ImGui::TextDisabled("Theme");
-  ImGui::SameLine(0.0f, 6.0f);
-  ImGui::Text("%s", GetThemeName(settings.misc.menuTheme));
-  ImGui::SameLine(0.0f, 14.0f);
-  ImGui::TextDisabled("Pacing");
-  ImGui::SameLine(0.0f, 6.0f);
-  ImGui::Text("%s", pacing);
-
-  if (ShouldShowPreview(section)) {
-    ImGui::SameLine(0.0f, 16.0f);
-    if (ImGui::Button(s_previewExpanded ? "Hide Preview" : "Show Preview")) {
+  if (previewFits && HasPreview(section)) {
+    ImGui::SameLine(right - closeWidth - previewButtonWidth - spacing);
+    if (ImGui::Button("Preview", ImVec2(previewButtonWidth, 30.0f))) {
       s_previewExpanded = !s_previewExpanded;
     }
   }
 
-  ImGui::SameLine(0.0f, 14.0f);
-  if (ImGui::Button("X", ImVec2(closeWidth, 24.0f))) {
-    Menu::isOpen = false;
-    RestoreOverlayTransparency();
+  ImGui::SameLine(right - closeWidth);
+  if (ImGui::Button("Close", ImVec2(closeWidth, 30.0f))) {
+    Menu::Toggle();
   }
   if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("Close menu (Insert)");
+    ImGui::SetTooltip("Close menu (Insert / Esc)");
   }
-
-  ImGui::Dummy(ImVec2(0.0f, 12.0f));
+  ImGui::PushID(SectionIndex(section));
   DrawSubTabBar(section);
-  ImGui::SetCursorPosY(kHeaderHeight - 1.0f);
+  ImGui::PopID();
   ImGui::Separator();
-  ImGui::EndChild();
 }
 
 void RenderSectionContent(MenuSection section) {
@@ -683,71 +384,65 @@ void Menu::Render() {
     return;
   }
 
-  Config::GlobalSettings settings = Config::CopySettings();
-  if (settings.misc.menuTheme < 0 || settings.misc.menuTheme > 6) {
-    Config::MutateSettingsVoid([](auto &state) { state.misc.menuTheme = 0; });
-    settings.misc.menuTheme = 0;
-  }
+  const int theme = Config::ReadSettings([](const auto &settings) {
+    return settings.misc.menuTheme;
+  });
+  ApplyMenuTheme(theme);
 
+  // Click-through is toggled in Menu::Toggle(); re-asserting the style here
+  // every frame costs two window-property syscalls for no benefit. The only
+  // exception is an overlay window (re)created while the menu is open: a
+  // fresh window comes up click-through and would swallow menu input, so
+  // detect that case by tracking the HWND.
+  static HWND s_transparencyAssertedFor = nullptr;
   HWND overlayWindow = Render::Overlay::GetWindowHandle();
-  if (overlayWindow) {
+  if (overlayWindow && s_transparencyAssertedFor != overlayWindow) {
     long ex = GetWindowLong(overlayWindow, GWL_EXSTYLE);
     if (ex & WS_EX_TRANSPARENT) {
       SetWindowLong(overlayWindow, GWL_EXSTYLE, ex & ~WS_EX_TRANSPARENT);
     }
+    s_transparencyAssertedFor = overlayWindow;
   }
-
-  if (settings.misc.menuTheme != s_lastAppliedTheme) {
-    ApplyMenuTheme(settings.misc.menuTheme);
-    s_lastAppliedTheme = settings.misc.menuTheme;
-  }
-
-  ImGuiStyle &style = ImGui::GetStyle();
-  const ImVec4 accent = style.Colors[ImGuiCol_ButtonActive];
 
   const ImVec2 displaySize = ImGui::GetIO().DisplaySize;
   const float maxWidth = (std::max)(1.0f, displaySize.x - 24.0f);
   const float maxHeight = (std::max)(1.0f, displaySize.y - 24.0f);
-  const float minWidth = (std::min)(720.0f, maxWidth);
-  const float minHeight = (std::min)(500.0f, maxHeight);
-  ImGui::SetNextWindowSizeConstraints(ImVec2(minWidth, minHeight),
+  ImGui::SetNextWindowSizeConstraints(ImVec2((std::min)(680.0f, maxWidth),
+                                              (std::min)(460.0f, maxHeight)),
                                       ImVec2(maxWidth, maxHeight));
-  ImGui::SetNextWindowSize(ImVec2((std::min)(1360.0f, maxWidth),
-                                  (std::min)(820.0f, maxHeight)),
+  ImGui::SetNextWindowPos(ImVec2(displaySize.x * 0.5f, displaySize.y * 0.5f),
+                          ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
+  ImGui::SetNextWindowSize(ImVec2((std::min)(1180.0f, maxWidth),
+                                  (std::min)(728.0f, maxHeight)),
                            ImGuiCond_FirstUseEver);
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 14.0f));
 
-  if (ImGui::Begin("GenesisMenu###MainWindow", &isOpen,
-                       ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoTitleBar)) {
-    ImGui::PopStyleVar();
+  if (ImGui::Begin("Genesis###GenesisControlPanel", nullptr,
+                   ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse |
+                       ImGuiWindowFlags_NoScrollbar)) {
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    const float menuWidth = ImGui::GetContentRegionAvail().x;
+    DrawSidebar((std::min)(kSidebarWidth, menuWidth * 0.25f));
+    ImGui::SameLine();
+    const float contentWidth = ImGui::GetContentRegionAvail().x;
+    const bool previewFits = contentWidth >= 620.0f + kPreviewWidth + gap;
+    const bool showPreview = HasPreview(s_currentSection) && s_previewExpanded && previewFits;
+    const float mainWidth = showPreview ? contentWidth - kPreviewWidth - gap : contentWidth;
 
-    const ImVec2 windowPos = ImGui::GetWindowPos();
-    const ImVec2 windowSize = ImGui::GetWindowSize();
-    DrawAppFrame(ImGui::GetWindowDrawList(), windowPos, windowSize, accent);
-
-    DrawSidebar(settings);
-    ImGui::SameLine(0.0f, kPanelGap);
-
-    const bool showPreview = ShouldShowPreview(s_currentSection) && s_previewExpanded;
-    const float availableWidth = ImGui::GetContentRegionAvail().x;
-    const bool previewFits = availableWidth >= 640.0f + kPreviewWidth + kPanelGap;
-    const bool showPreviewNow = showPreview && previewFits;
-    const float mainWidth = showPreviewNow
-                                ? availableWidth - kPreviewWidth - kPanelGap
-                                : availableWidth;
-
-    ImGui::BeginChild("MainColumn", ImVec2(mainWidth, 0.0f), false,
-                      ImGuiWindowFlags_None);
-    DrawContentHeader(s_currentSection, settings);
-    RenderSectionContent(s_currentSection);
+    if (ImGui::BeginChild("Content", ImVec2(mainWidth, 0.0f),
+                          ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar)) {
+      DrawContentHeader(s_currentSection, previewFits);
+      ImGui::PushID(SectionIndex(s_currentSection));
+      ImGui::PushID(s_subTabs[SectionIndex(s_currentSection)]);
+      RenderSectionContent(s_currentSection);
+      ImGui::PopID();
+      ImGui::PopID();
+    }
     ImGui::EndChild();
 
-    if (showPreviewNow) {
-      ImGui::SameLine(0.0f, kPanelGap);
-      DrawPreviewShell(s_currentSection, settings);
+    if (showPreview && isOpen) {
+      ImGui::SameLine();
+      DrawPreviewShell(Config::CopySettings());
     }
-  } else {
-    ImGui::PopStyleVar();
   }
 
   ImGui::End();
@@ -778,6 +473,11 @@ void Menu::Toggle() {
     if (overlayWindow) {
       SetForegroundWindow(overlayWindow);
       SetFocus(overlayWindow);
+      // Menu interaction requires clicks: drop click-through while open.
+      long ex = GetWindowLong(overlayWindow, GWL_EXSTYLE);
+      if (ex & WS_EX_TRANSPARENT) {
+        SetWindowLong(overlayWindow, GWL_EXSTYLE, ex & ~WS_EX_TRANSPARENT);
+      }
     }
   }
 }

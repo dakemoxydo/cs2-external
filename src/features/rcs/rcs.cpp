@@ -10,28 +10,27 @@
 #include <algorithm>
 #include <cmath>
 #include <shared_mutex>
+#include <unordered_set>
 
 namespace Features {
 
 bool RCSSystem::IsWeaponSupported(const std::string& weaponName) {
+    // Weapon resolution can lag a frame or two after spawn: an empty name
+    // means "not resolved yet", which must not be treated as supported.
     if (weaponName.empty()) return false;
+
+    static const std::unordered_set<std::string> unsupported = {
+        "deagle", "elite", "fiveseven", "glock", "taser", "hkp2000", "p250",
+        "cz75a", "revolver", "tec9", "usp_silencer", "ssg08", "awp", "g3sg1",
+        "scar20", "xm1014", "mag7", "sawedoff", "nova"
+    };
 
     std::string w = weaponName;
     std::transform(w.begin(), w.end(), w.begin(), [](unsigned char ch) {
         return static_cast<char>(std::tolower(ch));
     });
 
-    const char* unsupported[] = {
-        "deagle", "elite", "fiveseven", "glock", "taser", "hkp2000", "p250", "cz75a",
-        "revolver", "tec9", "usp_silencer", "ssg08", "awp", "g3sg1", "scar20",
-        "xm1014", "mag7", "sawedoff", "nova"
-    };
-
-    for (const char* restricted : unsupported) {
-        if (w == restricted) return false;
-    }
-
-    return true;
+    return unsupported.find(w) == unsupported.end();
 }
 
 void RCSSystem::ResetState() {

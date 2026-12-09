@@ -1,5 +1,6 @@
 #include "process.h"
 #include <tlhelp32.h>
+#include <chrono>
 #include <vector>
 #include <winternl.h>
 #include <memory>
@@ -34,6 +35,12 @@ bool IsHandleAlive(HANDLE handle) {
   DWORD exitCode = 0;
   return GetExitCodeProcess(handle, &exitCode) != 0 && exitCode == STILL_ACTIVE;
 }
+
+int64_t NowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
 } // anonymous namespace
 
 namespace Core {
@@ -42,6 +49,40 @@ std::mutex Process::s_mutex;
 HANDLE Process::hProcess = nullptr;
 std::atomic<DWORD> Process::processId{0};
 NtReadVirtualMemoryFn Process::s_ntRvm = nullptr;
+std::atomic<uint64_t> Process::s_attachGeneration{0};
+std::atomic<int64_t> Process::s_lastLivenessCheckMs{0};
+thread_local Process::ReadHandleCache Process::t_readCache;
+
+Process::ReadHandleCache::~ReadHandleCache() {
+  if (handle) {
+    CloseHandle(handle);
+    handle = nullptr;
+  }
+}
+
+void Process::InvalidateReadCaches() {
+  s_attachGeneration.fetch_add(1, std::memory_order_release);
+}
+
+// ─── BorrowReadHandle ───────────────────────────────────────────────────────
+// Duplicate the current target handle under the lock, then release the lock
+// before performing the syscall. Callers get a handle they own and must
+// close it; nullptr means no live attachment. The original handle stays
+// owned by Process until Detach/reattach, and DuplicateHandle keeps it
+// valid for the duration of the read even if a concurrent Detach closes it.
+HANDLE Process::BorrowReadHandle() {
+  std::lock_guard lock(s_mutex);
+  if (!hProcess) {
+    return nullptr;
+  }
+  HANDLE dup = nullptr;
+  if (!DuplicateHandle(GetCurrentProcess(), hProcess,
+                       GetCurrentProcess(), &dup, 0, FALSE,
+                       DUPLICATE_SAME_ACCESS)) {
+    return nullptr;
+  }
+  return dup;
+}
 
 // ─── ResolveNtFunctions ─────────────────────────────────────────────────────
 void Process::ResolveNtFunctions() {
@@ -57,11 +98,46 @@ NTSTATUS Process::NtRead(void *address, void *buffer, size_t size) {
   if (!s_ntRvm)
     return (NTSTATUS)0xC000000DL;
 
-  std::lock_guard lock(s_mutex);
-  if (!hProcess)
+  // Reuse this thread's private handle duplicate across reads. The cached
+  // handle is rebuilt whenever the attach generation changes (detach,
+  // reattach, or detected process death), so it can never outlive the
+  // Process-owned handle it was duplicated from by more than one attach
+  // cycle: BorrowReadHandle below refreshes it from the current live handle.
+  const uint64_t generation =
+      s_attachGeneration.load(std::memory_order_acquire);
+  if (t_readCache.handle && t_readCache.generation == generation) {
+    SIZE_T read = 0;
+    const NTSTATUS status =
+        s_ntRvm(t_readCache.handle, address, buffer, (SIZE_T)size, &read);
+    if (status == 0 && read == size) {
+      return 0;
+    }
+    if (status == 0) {
+      return static_cast<NTSTATUS>(0x8000000DL);
+    }
+    // Address-space failures (unreadable entity pointers) are a normal
+    // occurrence and do not imply a stale handle — return them directly.
+    if (status != (NTSTATUS)0xC0000008L /* STATUS_INVALID_HANDLE */) {
+      return status;
+    }
+    // The handle itself went bad (closed by a concurrent detach or process
+    // death): drop the cached duplicate and rebuild it once from the live
+    // handle.
+    CloseHandle(t_readCache.handle);
+    t_readCache.handle = nullptr;
+  }
+
+  HANDLE local = BorrowReadHandle();
+  if (!local)
     return (NTSTATUS)0xC000000DL;
+
+  // Remember the fresh duplicate so subsequent reads on this thread reuse it
+  // instead of paying DuplicateHandle/CloseHandle every call.
+  t_readCache.handle = local;
+  t_readCache.generation = generation;
+
   SIZE_T read = 0;
-  NTSTATUS status = s_ntRvm(hProcess, address, buffer, (SIZE_T)size, &read);
+  const NTSTATUS status = s_ntRvm(local, address, buffer, (SIZE_T)size, &read);
 
   if (status != 0 || read != size) {
     // Read failed — expected behavior for invalid entity pointers
@@ -203,10 +279,17 @@ bool Process::Attach(const std::wstring &processName) {
   }
 
   if (!stolen) {
+    // Attach failed: drop any stale handle from a previous session so
+    // NtRead cannot keep targeting a dead process.
     {
       std::lock_guard lock(s_mutex);
+      if (hProcess) {
+        CloseHandle(hProcess);
+        hProcess = nullptr;
+      }
       processId = 0;
     }
+    InvalidateReadCaches();
     return false;
   }
 
@@ -218,26 +301,62 @@ bool Process::Attach(const std::wstring &processName) {
     hProcess = stolen;
     processId = entry.th32ProcessID;
   }
+  InvalidateReadCaches();
   return true;
 }
 
 // ─── Detach ─────────────────────────────────────────────────────────────────
 void Process::Detach() {
-  std::lock_guard lock(s_mutex);
-  if (hProcess) {
-    CloseHandle(hProcess);
-    hProcess = nullptr;
+  {
+    std::lock_guard lock(s_mutex);
+    if (hProcess) {
+      CloseHandle(hProcess);
+      hProcess = nullptr;
+    }
+    processId = 0;
   }
-  processId = 0;
+  InvalidateReadCaches();
 }
 
 DWORD Process::GetProcessId() {
-  std::lock_guard lock(s_mutex);
+  // Liveness probes are syscalls; run them at most a few times per second.
+  // A dead process is detected no later than the next memory read failure,
+  // so a short probe interval does not extend staleness meaningfully.
+  const int64_t now = NowMs();
+  int64_t last = s_lastLivenessCheckMs.load(std::memory_order_relaxed);
+  const int64_t kInterval = kLivenessCheckIntervalMs;
+  if (now - last >= kInterval &&
+      s_lastLivenessCheckMs.compare_exchange_strong(
+          last, now, std::memory_order_relaxed)) {
+    HANDLE local = nullptr;
+    {
+      std::lock_guard lock(s_mutex);
+      if (hProcess) {
+        // Duplicate so the liveness syscall runs without blocking NtRead/Attach.
+        if (!DuplicateHandle(GetCurrentProcess(), hProcess,
+                             GetCurrentProcess(), &local, 0, FALSE,
+                             DUPLICATE_SAME_ACCESS)) {
+          local = nullptr;
+        }
+      }
+    }
 
-  if (hProcess && !IsHandleAlive(hProcess)) {
-    CloseHandle(hProcess);
-    hProcess = nullptr;
-    processId = 0;
+    if (local && !IsHandleAlive(local)) {
+      // The target died: close the stale handle and clear published state.
+      CloseHandle(local);
+      std::lock_guard lock(s_mutex);
+      if (hProcess) {
+        CloseHandle(hProcess);
+        hProcess = nullptr;
+      }
+      processId = 0;
+      InvalidateReadCaches();
+      return 0;
+    }
+
+    if (local) {
+      CloseHandle(local);
+    }
   }
 
   return processId.load();

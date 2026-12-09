@@ -1,4 +1,5 @@
 #include "offset_file_loader.h"
+#include <atomic>
 #include <iostream>
 #include <algorithm>
 #include <cctype>
@@ -13,7 +14,14 @@ namespace SDK {
 
 std::string OffsetFileLoader::GetExeDir() {
     char path[MAX_PATH];
-    GetModuleFileNameA(nullptr, path, MAX_PATH);
+    const DWORD len = GetModuleFileNameA(nullptr, path, MAX_PATH);
+    if (len == 0 || len >= MAX_PATH) {
+        // Failed or truncated: fall back to the current directory rather than
+        // resolving the cache from an arbitrary filesystem root.
+        std::error_code ec;
+        const auto cwd = std::filesystem::current_path(ec);
+        return ec ? std::string() : cwd.string();
+    }
     return std::filesystem::path(path).parent_path().string();
 }
 
@@ -59,11 +67,18 @@ bool OffsetFileLoader::WriteFile(const std::string& path, const std::string& con
     return true;
 }
 
-std::string OffsetFileLoader::FetchHTTP(const std::string& url, int timeoutSeconds) {
+std::string OffsetFileLoader::FetchHTTP(const std::string& url, int timeoutSeconds,
+                                        const std::stop_token &stopToken) {
     constexpr int kAttempts = 3;
     constexpr size_t kMaxReadSize = 32u * 1024u * 1024u;
 
     for (int attempt = 0; attempt < kAttempts; ++attempt) {
+        // Abort between attempts so application shutdown does not block on a
+        // full retry cycle.
+        if (stopToken.stop_requested()) {
+            return {};
+        }
+
         HINTERNET hInt = InternetOpenA(
             "cs2overlay-offset-updater/1.0", INTERNET_OPEN_TYPE_PRECONFIG,
             nullptr, nullptr, 0);
@@ -156,29 +171,37 @@ OffsetFileLoader::FileResult OffsetFileLoader::LoadFromCacheDir() {
     return result;
 }
 
-OffsetFileLoader::FileResult OffsetFileLoader::DownloadFromGitHub() {
+OffsetFileLoader::FileResult OffsetFileLoader::DownloadFromGitHub(
+    const std::stop_token &stopToken) {
     std::cout << "[+] Fetching offsets from GitHub...\n";
     const std::string base =
         "https://raw.githubusercontent.com/a2x/cs2-dumper/main/output/";
     FileResult result;
-    result.offsetsJson = FetchHTTP(base + "offsets.json");
-    result.clientJson = FetchHTTP(base + "client_dll.json");
+    result.offsetsJson = FetchHTTP(base + "offsets.json", 5, stopToken);
+    result.clientJson = FetchHTTP(base + "client_dll.json", 5, stopToken);
     if (result.hasJson()) return result;
+    if (stopToken.stop_requested()) return {};
 
     // jsDelivr mirrors GitHub and is useful when raw.githubusercontent.com is
     // unavailable due to DNS filtering or a regional network problem.
     FileResult fallback;
     const std::string fallbackBase =
         "https://cdn.jsdelivr.net/gh/a2x/cs2-dumper@main/output/";
-    fallback.offsetsJson = FetchHTTP(fallbackBase + "offsets.json");
-    fallback.clientJson = FetchHTTP(fallbackBase + "client_dll.json");
+    fallback.offsetsJson = FetchHTTP(fallbackBase + "offsets.json", 5, stopToken);
+    fallback.clientJson = FetchHTTP(fallbackBase + "client_dll.json", 5, stopToken);
     return fallback;
 }
 
 bool OffsetFileLoader::SaveToCacheDir(const std::string& offsetsJson, const std::string& clientJson) {
     if (offsetsJson.empty() || clientJson.empty()) return false;
     std::string cacheDir = GetCacheDir();
-    const std::string generation = "generation-" + std::to_string(GetTickCount64());
+    // Tick counts alone can collide when two saves land in the same
+    // millisecond; add a process-wide atomic counter so every generation is
+    // unique and the active.txt marker always names a distinct directory.
+    static std::atomic<uint64_t> s_generationCounter{0};
+    const std::string generation =
+        "generation-" + std::to_string(GetTickCount64()) + "-" +
+        std::to_string(s_generationCounter.fetch_add(1, std::memory_order_relaxed));
     const std::string generationDir = cacheDir + "/" + generation;
     if (!WriteFile(generationDir + "/offsets.json", offsetsJson) ||
         !WriteFile(generationDir + "/client_dll.json", clientJson)) {

@@ -1,4 +1,5 @@
 #pragma once
+#include "core/constants.h"
 #include "features/aimbot/aimbot_config.h"
 #include "features/bomb/bomb_config.h"
 #include "features/chams/chams_config.h"
@@ -17,8 +18,8 @@
 namespace Config {
 
 struct PerformanceConfig {
-  int fpsLimit = 240;
-  int upsLimit = 240; // Updates per second for memory reading
+  int fpsLimit = Core::Constants::DEFAULT_FPS_LIMIT;
+  int upsLimit = Core::Constants::DEFAULT_UPS_LIMIT;
   bool vsyncEnabled = false;
 };
 

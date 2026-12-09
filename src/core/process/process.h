@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <winternl.h>
 #include <atomic>
+#include <cstdint>
 #include <mutex>
 
 
@@ -30,11 +31,38 @@ private:
   static std::atomic<DWORD> processId;
   static NtReadVirtualMemoryFn s_ntRvm;
 
+  /// Per-thread cache of a duplicated read handle. Duplicating and closing
+  /// a handle around every single read added two kernel calls per memory
+  /// read, which dominated CPU usage at high UPS with hundreds of reads per
+  /// update. Threads reuse their private duplicate until the attach
+  /// generation changes (attach, detach, or detected process death).
+  struct ReadHandleCache {
+    HANDLE handle = nullptr;
+    uint64_t generation = 0;
+    ~ReadHandleCache();
+  };
+  static thread_local ReadHandleCache t_readCache;
+  static std::atomic<uint64_t> s_attachGeneration;
+
+  /// Liveness probes (handle duplication + GetExitCodeProcess) are expensive
+  /// and are rate-limited instead of running on every call. Failed reads
+  /// already surface process death immediately through their NTSTATUS.
+  static std::atomic<int64_t> s_lastLivenessCheckMs;
+  static constexpr int64_t kLivenessCheckIntervalMs = 250;
+
+  /// Duplicate the live target handle under the lock so callers can perform
+  /// syscalls without holding the global mutex. Caller owns and closes it.
+  static HANDLE BorrowReadHandle();
+
   /// Try to steal a handle to targetPid from trusted processes (Steam etc.)
   static HANDLE TryStealHandle(DWORD targetPid);
 
   /// Resolve ntdll exports once.
   static void ResolveNtFunctions();
+
+  /// Bump the attach generation so every thread's cached read handle is
+  /// rebuilt against the new process handle.
+  static void InvalidateReadCaches();
 };
 
 } // namespace Core

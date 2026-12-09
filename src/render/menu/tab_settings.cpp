@@ -246,10 +246,10 @@ void RenderPerformanceCard(Config::GlobalSettings &settings) {
     return;
   }
 
-  UI::SectionHeader("Performance", "Frame pacing and update frequency.");
+  UI::SectionHeader("Performance", "The frame and update limits also apply with VSync on.");
 
   bool vsyncEnabled = settings.performance.vsyncEnabled;
-  if (UI::SettingToggle("Enable VSync", &vsyncEnabled)) {
+  if (UI::SettingToggle("VSync", &vsyncEnabled)) {
     Commit([&](auto &state) { state.performance.vsyncEnabled = vsyncEnabled; });
     settings.performance.vsyncEnabled = vsyncEnabled;
   }
@@ -314,30 +314,23 @@ void RenderTabSettings(int subTab) {
 
   PollOffsetJobs();
 
-  const float gap = 14.0f;
-  const float totalWidth = ImGui::GetContentRegionAvail().x;
-  const float columnWidth = (totalWidth - gap) * 0.5f;
   Config::GlobalSettings settings = Config::CopySettings();
 
-  ImGui::BeginChild("SettingsLeftColumn", ImVec2(columnWidth, 0.0f), false,
-                    ImGuiWindowFlags_None);
-  if (subTab == 0) {
-    RenderProfilesCard(settings);
-  } else {
-    RenderPerformanceCard(settings);
-  }
-  ImGui::EndChild();
-
-  ImGui::SameLine(0.0f, gap);
-
-  ImGui::BeginChild("SettingsRightColumn", ImVec2(0.0f, 0.0f), false,
-                    ImGuiWindowFlags_None);
-  if (subTab == 0) {
-    RenderOffsetsCard();
-  } else {
-    RenderSessionCard(settings);
-  }
-  ImGui::EndChild();
+  UI::SettingsColumns(
+      [&] {
+      if (subTab == 0) {
+        RenderProfilesCard(settings);
+      } else {
+        RenderPerformanceCard(settings);
+      }
+      },
+      [&] {
+      if (subTab == 0) {
+        RenderOffsetsCard();
+      } else {
+        RenderSessionCard(settings);
+      }
+      });
 }
 
 } // namespace Render

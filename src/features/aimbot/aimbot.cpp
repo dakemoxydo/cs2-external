@@ -4,7 +4,6 @@
 #include "../../core/game/game_manager.h"
 #include "../../core/math/math.h"
 #include "../../input/input_manager.h"
-#include "../../core/process/stealth.h"
 #include "../feature_base.h"
 #include "../feature_frame.h"
 #include <windows.h>
@@ -28,7 +27,10 @@ static constexpr float kJitterTable[] = {
     0.02f, -0.01f, 0.01f, -0.02f, 0.01f, 0.03f, -0.01f, 0.02f
 };
 
-// ── Mouse movement using mouse_event (less detectable than SendInput)
+// ── Mouse movement ──────────────────────────────────────────────────────────
+// Input is injected via SendInput (InputManager::SendMouseDelta). Sleeps are
+// deliberately avoided here: Update() runs on the render thread and even a
+// 1ms stall breaks Present pacing every frame.
 void Aimbot::SendMouse(float dpitch, float dyaw, float sensitivity) {
   // COUNTS_PER_DEG depends on user's in-game sensitivity setting
   const float sens = fmaxf(0.001f, sensitivity);
@@ -54,11 +56,6 @@ void Aimbot::SendMouse(float dpitch, float dyaw, float sensitivity) {
 
   if (dx != 0 || dy != 0) {
       Input::InputManager::SendMouseDelta(dx, dy);
-  }
-
-  // Micro-delay to break timing patterns
-  if (microDelayDist_(rng_) == 0) {
-    Core::Stealth::RandomizedSleep(0, 1);
   }
 }
 
@@ -110,6 +107,8 @@ void Aimbot::Update(const FeatureFrame &frame) {
 
   do {
     retryWithoutLock = false;
+    bestTarget = nullptr;
+    bestAngleDelta = s.fov;
     for (const auto &p : players) {
       if (p.health <= 0 || p.health > 100) continue;
       if (s.teamCheck && p.isTeammate) continue;
@@ -127,8 +126,10 @@ void Aimbot::Update(const FeatureFrame &frame) {
     }
 
     if (!bestTarget && s.targetLock && lastTarget_ != 0) {
+      // The locked target is gone (death, respawn, out of FOV): release the
+      // lock and search again without it, but bound the retries.
       lastTarget_ = 0;
-      retryCount++;
+      ++retryCount;
       if (retryCount <= MAX_RETRIES) { retryWithoutLock = true; continue; }
     }
     if (!bestTarget) return;

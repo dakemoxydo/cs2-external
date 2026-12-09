@@ -11,6 +11,7 @@
 #include "../features/sound_esp/sound_esp_config.h"
 #include "settings.h"
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <filesystem>
@@ -76,18 +77,41 @@ static void ClampSettings(GlobalSettings &settings) {
   finite(settings.aimbot.smooth, 1.0f, 100.0f);
   finite(settings.aimbot.sensitivity, 0.01f, 20.0f);
   finite(settings.aimbot.jitter, 0.0f, 10.0f);
+  settings.aimbot.hotkey = std::clamp(settings.aimbot.hotkey, 0, 255);
+  settings.aimbot.targetBone = std::clamp(settings.aimbot.targetBone, 0, 127);
   settings.triggerbot.delayMin = std::clamp(settings.triggerbot.delayMin, 0, 1000);
   settings.triggerbot.delayMax = std::clamp(settings.triggerbot.delayMax, settings.triggerbot.delayMin, 2000);
+  settings.triggerbot.hotkey = std::clamp(settings.triggerbot.hotkey, 0, 255);
   settings.rcs.startBullet = std::clamp(settings.rcs.startBullet, 1, 100);
+  settings.rcs.key = std::clamp(settings.rcs.key, 0, 255);
   finite(settings.rcs.pitchStrength, 0.0f, 10.0f);
   finite(settings.rcs.yawStrength, 0.0f, 10.0f);
   finite(settings.rcs.smooth, 1.0f, 100.0f);
   finite(settings.radar.zoom, 0.01f, 10.0f);
   finite(settings.radar.pointSize, 1.0f, 32.0f);
+  settings.radar.mapIndex = std::clamp(settings.radar.mapIndex, 0, 4);
+  finite(settings.radar.mapCalibration, 0.0001f, 100.0f);
+  finite(settings.radar.bgAlpha, 0.0f, 1.0f);
+  settings.radar.stretchType = std::clamp(settings.radar.stretchType, 0, 2);
+  settings.chams.materialType = std::clamp(settings.chams.materialType, 0, 2);
+  settings.esp.boxStyle = static_cast<Features::BoxStyle>(
+      std::clamp(static_cast<int>(settings.esp.boxStyle), 0, 2));
+  settings.esp.healthBarStyle = static_cast<Features::HealthBarStyle>(
+      std::clamp(static_cast<int>(settings.esp.healthBarStyle), 0, 2));
+  finite(settings.esp.fillBoxAlpha, 0.0f, 1.0f);
+  finite(settings.esp.skeletonMaxDistance, 0.0f, 10000.0f);
+  finite(settings.esp.bulletTracerThickness, 0.1f, 10.0f);
+  finite(settings.esp.bulletTracerLife, 0.05f, 10.0f);
+  finite(settings.esp.bulletTracerImpactRadius, 0.1f, 64.0f);
+  finite(settings.esp.bulletTracerImpactThickness, 0.1f, 16.0f);
+  finite(settings.esp.hitmarkerLife, 0.05f, 5.0f);
   settings.soundEsp.segments = std::clamp(settings.soundEsp.segments, 12, 128);
   finite(settings.soundEsp.expandDuration, 0.01f, 10.0f);
   finite(settings.soundEsp.fadeDuration, 0.01f, 10.0f);
   finite(settings.soundEsp.thickness, 0.1f, 20.0f);
+  finite(settings.soundEsp.footstepMaxRadius, 1.0f, 4096.0f);
+  finite(settings.soundEsp.jumpMaxRadius, 1.0f, 4096.0f);
+  finite(settings.soundEsp.landMaxRadius, 1.0f, 4096.0f);
   finite(settings.chams.alpha, 0.1f, 1.0f);
   finite(settings.chams.wireAmount, 0.0f, 1.0f);
   color(settings.misc.crosshairColor);
@@ -104,7 +128,14 @@ static void ClampSettings(GlobalSettings &settings) {
 
 static fs::path ConfigDir() {
   char exePath[MAX_PATH];
-  GetModuleFileNameA(nullptr, exePath, MAX_PATH);
+  const DWORD len = GetModuleFileNameA(nullptr, exePath, MAX_PATH);
+  if (len == 0 || len >= MAX_PATH) {
+    // Failed or truncated path: use the working directory instead of
+    // writing configs to an arbitrary filesystem root.
+    std::error_code ec;
+    const auto cwd = fs::current_path(ec);
+    return ec ? fs::path(".") / "configs" : cwd / "configs";
+  }
   return fs::path(exePath).parent_path() / "configs";
 }
 
@@ -113,12 +144,18 @@ static fs::path ConfigPath(const std::string &name) {
 }
 
 static bool WriteTextAtomically(const fs::path &destination,
-                                const std::string &content,
-                                std::string &error) {
+                                 const std::string &content,
+                                 std::string &error) {
+  // Unique across processes AND threads: pid + thread id + an atomic counter
+  // so two writers can never race on the same temporary name even when
+  // thread-id hashes collide across processes.
+  static std::atomic<uint64_t> s_tempCounter{0};
   const auto threadId = std::hash<std::thread::id>{}(std::this_thread::get_id());
   const fs::path temporary =
       destination.wstring() + L"." + std::to_wstring(GetCurrentProcessId()) +
-      L"." + std::to_wstring(threadId) + L".tmp";
+      L"." + std::to_wstring(threadId) + L"." +
+      std::to_wstring(s_tempCounter.fetch_add(1, std::memory_order_relaxed)) +
+      L".tmp";
   std::error_code ec;
   fs::remove(temporary, ec);
 
@@ -336,11 +373,14 @@ bool ConfigManager::Save(const std::string &name) {
 
 // ─── Load ────────────────────────────────────────────────────────────────────
 bool ConfigManager::Load(const std::string &name) {
-  if (!IsSafeConfigName(name) && NormalizeConfigName(name) != "default") {
+  const std::string normalizedName = NormalizeConfigName(name);
+  // Validate the normalized output unconditionally; "default" is the only
+  // reserved profile allowed to bypass IsSafeConfigName (missing file falls
+  // back to defaults).
+  if (!IsSafeConfigName(normalizedName) && normalizedName != "default") {
     LastError = "Invalid profile name";
     return false;
   }
-  const std::string normalizedName = NormalizeConfigName(name);
   std::ifstream f(ConfigPath(name));
   if (!f) {
     if (normalizedName == "default") {
@@ -448,6 +488,9 @@ std::vector<std::string> ConfigManager::ListConfigs() {
   for (auto &e : fs::directory_iterator(ConfigDir(), ec)) {
     if (e.path().extension().string() == ".json")
       names.push_back(e.path().stem().string());
+  }
+  if (ec && ec != std::errc::no_such_file_or_directory) {
+    std::cerr << "Config directory listing failed: " << ec.message() << "\n";
   }
   std::sort(names.begin(), names.end());
   return names;

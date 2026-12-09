@@ -25,6 +25,9 @@ public:
 
   /// Last error description
   static std::string LastError;
+
+  /// Copy of LastError for callers (LastError is a public static).
+  static const std::string &GetLastError() { return LastError; }
 };
 
 } // namespace Config

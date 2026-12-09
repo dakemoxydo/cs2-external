@@ -8,8 +8,10 @@
 #include "core/game/game_manager.h"
 #include "core/game/visibility_manager.h"
 #include "core/process/process.h"
+#include "core/process/stealth.h"
 #include "core/sdk/offsets.h"
 #include "core/sdk/updater.h"
+#include "core/utils/frame_pacer.h"
 #include "features/chams/chams.h"
 #include "features/feature_frame.h"
 #include "features/feature_manager.h"
@@ -29,7 +31,32 @@
 
 namespace Core {
 
-Application::Application() = default;
+namespace {
+
+constexpr auto kGameMenuHandoff = std::chrono::milliseconds(125);
+
+bool IsDesktopCursorVisible() {
+    CURSORINFO cursor{};
+    cursor.cbSize = sizeof(cursor);
+    return GetCursorInfo(&cursor) && (cursor.flags & CURSOR_SHOWING) != 0;
+}
+
+bool IsForegroundGameWindow(HWND game) {
+    if (!game || GetForegroundWindow() != game) {
+        return false;
+    }
+    DWORD windowPid = 0;
+    GetWindowThreadProcessId(game, &windowPid);
+    return windowPid != 0 && windowPid == Process::GetProcessId();
+}
+
+} // namespace
+
+Application::Application(HANDLE stopEvent) : stopEvent_(stopEvent) {}
+
+bool Application::StopRequested() const {
+    return stopEvent_ && WaitForSingleObject(stopEvent_, 0) == WAIT_OBJECT_0;
+}
 Application::~Application() {
     // Shutdown is idempotent and also covers construction/initialization
     // failures that occur before Run() starts the memory thread.
@@ -41,14 +68,20 @@ bool Application::Initialize() {
     Utils::Logger::Init("cs2overlay.log");
     Utils::Logger::Info("Application starting...");
 
+    // Stealth setup must happen before the first Process::Attach.
+    Core::Stealth::Apply();
+
     // Offsets — with timeout to avoid infinite blocking
     std::cout << "[App] Updating offsets...\n";
     Utils::Logger::Info("Updating offsets...");
     auto offsetJob = SDK::Updater::UpdateOffsets();
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
     while (offsetJob.IsValid() && !offsetJob.IsReady() &&
-           std::chrono::steady_clock::now() < deadline) {
+           std::chrono::steady_clock::now() < deadline && !StopRequested()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+    if (StopRequested()) {
+        return false;
     }
     if (offsetJob.IsValid() && !offsetJob.IsReady()) {
         Utils::Logger::Warn("Offset loading timed out (15s), continuing anyway");
@@ -64,6 +97,9 @@ bool Application::Initialize() {
     std::cout << "[App] Attaching to cs2.exe...\n";
     Utils::Logger::Info("Attempting to attach to cs2.exe...");
     Process::Attach(L"cs2.exe");
+    if (StopRequested()) {
+        return false;
+    }
     if (Process::GetProcessId() != 0) {
         Utils::Logger::Info("Hooked cs2.exe (PID: %d)", Process::GetProcessId());
         std::cout << "[App] cs2.exe hooked\n";
@@ -75,10 +111,14 @@ bool Application::Initialize() {
     Features::FeatureManager::RegisterAll();
 
     std::cout << "[App] Loading config...\n";
-    Config::ConfigManager::Load("default");
+    if (!Config::ConfigManager::Load("default")) {
+        const std::string configError = Config::ConfigManager::GetLastError();
+        Utils::Logger::Warn("Config load failed: %s", configError.c_str());
+        std::cout << "[App] Config load failed: " << configError << "\n";
+    }
 
     if (!InitializeRendering()) {
-        Utils::Logger::Info("Waiting for a target window before creating the overlay");
+        Utils::Logger::Info("Overlay unavailable at startup; will retry");
     }
 
     Utils::Logger::Info("Features initialized & config loaded");
@@ -89,8 +129,15 @@ bool Application::Initialize() {
 }
 
 bool Application::InitializeRendering() {
-    if (Render::Overlay::GetWindowHandle()) {
+    // The overlay window can outlive a failed renderer init from a previous
+    // attempt; only skip when the renderer actually came up. Destroying and
+    // recreating both keeps the pair consistent.
+    if (Render::Overlay::GetWindowHandle() &&
+        Render::Renderer::GetDevice() != nullptr) {
         return true;
+    }
+    if (Render::Overlay::GetWindowHandle()) {
+        Render::Overlay::Destroy();
     }
     if (!Render::Overlay::Create()) {
         return false;
@@ -100,6 +147,7 @@ bool Application::InitializeRendering() {
         return false;
     }
     if (!Render::ImGuiManager::Init()) {
+        Render::ImGuiManager::Shutdown();
         Render::Renderer::Shutdown();
         Render::Overlay::Destroy();
         return false;
@@ -107,15 +155,42 @@ bool Application::InitializeRendering() {
     if (auto *feature = Features::FeatureManager::GetFeature("Chams")) {
         auto *chams = dynamic_cast<Features::Chams *>(feature);
         if (chams && !chams->Warmup()) {
-            Utils::Logger::Warn("Chams warmup failed; preview rendering is unavailable");
+            Utils::Logger::Warn("Chams warmup failed");
         }
     }
+    Core::GameManager::SetScreenSize(Render::Overlay::GetGameWidth(),
+                                     Render::Overlay::GetGameHeight());
     return true;
+}
+
+bool Application::RecoverRendering() {
+    Render::ImGuiManager::Shutdown();
+    Render::Renderer::Shutdown();
+    if (Render::Renderer::Init(Render::Overlay::GetWindowHandle()) &&
+        Render::ImGuiManager::Init()) {
+        return true;
+    }
+    Utils::Logger::Error("Renderer recovery failed; stopping application");
+    state_.running = false;
+    return false;
 }
 
 void Application::Run() {
     memoryThread_ = std::thread(&Application::MemoryThreadLoop, this);
     RenderLoop();
+}
+
+void Application::SetGameUpdatesNeeded(bool needed) {
+    if (gameUpdatesNeeded_.load(std::memory_order_relaxed) == needed) {
+        return;
+    }
+    {
+        std::lock_guard lock(gameUpdateMutex_);
+        gameUpdatesNeeded_.store(needed, std::memory_order_relaxed);
+    }
+    if (needed) {
+        gameUpdateWake_.notify_one();
+    }
 }
 
 void Application::Shutdown() {
@@ -126,7 +201,11 @@ void Application::Shutdown() {
     }
 
     Utils::Logger::Info("Shutting down...");
-    state_.running = false;
+    {
+        std::lock_guard lock(gameUpdateMutex_);
+        state_.running = false;
+    }
+    gameUpdateWake_.notify_one();
     state_.shouldClose = true;
 
     if (memoryThread_.joinable() &&
@@ -146,43 +225,63 @@ void Application::Shutdown() {
 
 void Application::MemoryThreadLoop() {
     try {
+        // High-resolution pacing: std::sleep_for quantizes to ~15.6ms unless
+        // the system timer resolution is raised, which caused UPS overshoot
+        // and irregular snapshot publication (render-visible stutter).
+        Core::FramePacer pacer;
+
+        // Reset when the process is gone so a fresh CS2 session retries the
+        // attach immediately instead of waiting out the previous interval.
+        bool hadProcess = Process::GetProcessId() != 0;
+        auto lastAttach = std::chrono::steady_clock::now();
+
         while (state_.running) {
             auto frameStart = std::chrono::steady_clock::now();
 
-            if (Process::GetProcessId() == 0) {
-                static auto lastAttach = std::chrono::steady_clock::now();
+            bool hasProcess = Process::GetProcessId() != 0;
+            if (hasProcess) {
+                hadProcess = true;
+            } else {
+                if (hadProcess) {
+                    // CS2 just died: allow immediate reattach attempt.
+                    hadProcess = false;
+                    GameManager::Update();
+                    lastAttach = frameStart - std::chrono::seconds(
+                                       Constants::AUTO_ATTACH_INTERVAL_SEC);
+                }
                 if (std::chrono::duration_cast<std::chrono::seconds>(
                         std::chrono::steady_clock::now() - lastAttach).count() >= Constants::AUTO_ATTACH_INTERVAL_SEC) {
                     Utils::Logger::Info("Waiting for cs2.exe...");
                     Process::Attach(L"cs2.exe");
-                    if (Process::GetProcessId() != 0) {
+                    hasProcess = Process::GetProcessId() != 0;
+                    hadProcess = hasProcess;
+                    if (hasProcess) {
                         Utils::Logger::Info("Hooked cs2.exe (PID: %d)", Process::GetProcessId());
                     }
                     lastAttach = std::chrono::steady_clock::now();
                 }
             }
 
-            GameManager::Update();
-
-            const auto settings = Config::CopySettings();
-            int ups;
-            if (settings.performance.vsyncEnabled) {
-                float frameTimeMS = overlayFrameTimeMs_.load();
-                ups = frameTimeMS > 0 ? (int)(1000.0f / frameTimeMS) : 64;
-            } else {
-                ups = settings.performance.upsLimit;
-                if (ups <= 0) ups = Constants::DEFAULT_UPS_LIMIT;
+            if (hasProcess) {
+                GameManager::Update();
             }
 
-            ups = (std::clamp)(ups, 10, 500);
-
-            const auto frameTimeTarget = std::chrono::duration<double>(1.0 / ups);
-            auto timeTaken = std::chrono::steady_clock::now() - frameStart;
-            if (timeTaken < frameTimeTarget) {
-                std::this_thread::sleep_for(frameTimeTarget - timeTaken);
-            } else {
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if (!hasProcess || !gameUpdatesNeeded_.load(std::memory_order_relaxed)) {
+                std::unique_lock lock(gameUpdateMutex_);
+                gameUpdateWake_.wait_until(lock, frameStart + std::chrono::milliseconds(100),
+                                           [this, hasProcess] {
+                    return !state_.running ||
+                           (hasProcess && gameUpdatesNeeded_.load(std::memory_order_relaxed));
+                });
+                continue;
             }
+
+            const int configuredUps = Config::ReadSettings([](const auto &settings) {
+                return settings.performance.upsLimit;
+            });
+            const int ups = (std::clamp)(configuredUps > 0 ? configuredUps : Constants::DEFAULT_UPS_LIMIT,
+                                         10, 500);
+            pacer.PaceTo(frameStart, std::chrono::duration<double>(1.0 / ups));
         }
     } catch (const std::exception& e) {
         Utils::Logger::Error("MemoryThreadLoop exception: %s", e.what());
@@ -193,11 +292,19 @@ void Application::MemoryThreadLoop() {
 
 void Application::RenderLoop() {
     try {
+        Core::FramePacer pacer;
+
         while (state_.running) {
             auto frameStart = std::chrono::steady_clock::now();
 
+            bool overlayEscapePressed = false;
             MSG msg;
             while (PeekMessage(&msg, nullptr, 0U, 0U, PM_REMOVE)) {
+                if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE &&
+                    (msg.lParam & (1L << 30)) == 0 &&
+                    msg.hwnd == Render::Overlay::GetWindowHandle()) {
+                    overlayEscapePressed = true;
+                }
                 TranslateMessage(&msg);
                 DispatchMessage(&msg);
                 if (msg.message == WM_QUIT) {
@@ -205,7 +312,8 @@ void Application::RenderLoop() {
                 }
             }
 
-            if (!state_.running) break;
+            if (!state_.running || StopRequested()) break;
+            Input::InputManager::Poll();
             if (Input::InputManager::IsKeyDown(VK_END) || Render::Menu::ShouldClose()) {
                 state_.running = false;
                 break;
@@ -213,87 +321,61 @@ void Application::RenderLoop() {
 
             if (!Render::Overlay::GetWindowHandle()) {
                 if (!InitializeRendering()) {
+                    SetGameUpdatesNeeded(false);
                     std::this_thread::sleep_for(std::chrono::milliseconds(250));
                     continue;
                 }
             }
 
-            ProcessInput();
-
-            // Read config settings under shared_lock to avoid data race with
-            // MemoryThread and ConfigManager::Load/Save which write under unique_lock.
-            const auto featureSettings = Config::CopySettings();
-            const bool readBones = featureSettings.esp.showBones ||
-                                   featureSettings.aimbot.enabled ||
-                                   featureSettings.chams.enabled;
-            Core::GameManager::EnableBoneRead(readBones);
-            Core::GameManager::EnableWeaponRead(featureSettings.esp.showWeapon);
-
-            const auto gameSnapshot = Core::GameManager::GetSnapshot();
-            const Features::FeatureFrame featureFrame{*gameSnapshot,
-                                                       featureSettings};
-            Features::FeatureManager::UpdateAll(featureFrame);
-
-            // Update frustum culling screen size
-            Core::GameManager::SetScreenSize(Render::Overlay::GetGameWidth(), Render::Overlay::GetGameHeight());
-
-            // Update overlay position if CS2 window moved/resized
-            if (Render::Overlay::UpdatePosition()) {
-                Render::Renderer::HandleResize(Render::Overlay::GetGameWidth(),
-                                              Render::Overlay::GetGameHeight());
+            const auto window = Render::Overlay::UpdatePosition();
+            if (window == Render::Overlay::WindowState::Unavailable) {
+                pendingMenuWindow_ = nullptr;
+                pendingMenuRestore_ = nullptr;
+                closeOnEscapeRelease_ = false;
+                SetGameUpdatesNeeded(false);
+                pacer.PaceTo(frameStart, std::chrono::milliseconds(50));
+                continue;
+            }
+            if (window == Render::Overlay::WindowState::Resized) {
+                const int width = Render::Overlay::GetGameWidth();
+                const int height = Render::Overlay::GetGameHeight();
+                if (!Render::Renderer::HandleResize(width, height)) {
+                    Utils::Logger::Warn("Renderer resize failed; recreating graphics resources");
+                    if (!RecoverRendering()) break;
+                }
+                Core::GameManager::SetScreenSize(width, height);
             }
 
-            Render::Renderer::BeginFrame();
-            Render::ImGuiManager::NewFrame();
-            Render::Menu::Render();
+            const auto frameSettings = Config::CopySettings();
+            ProcessInput(overlayEscapePressed);
 
-            Render::DrawList drawList;
-            Features::FeatureManager::RenderAll(featureFrame, drawList);
+            const bool espEnabled = frameSettings.esp.enabled;
+            GameManager::EnableBoneRead((espEnabled && frameSettings.esp.showBones) ||
+                                        frameSettings.aimbot.enabled || frameSettings.chams.enabled);
+            GameManager::EnableWeaponRead(espEnabled && frameSettings.esp.showWeapon);
 
-            Render::ImGuiManager::Render();
-            if (!Render::Renderer::EndFrame()) {
-                Utils::Logger::Warn("Renderer lost its device; recreating graphics resources");
-                Render::ImGuiManager::Shutdown();
-                Render::Renderer::Shutdown();
-                if (!Render::Renderer::Init(Render::Overlay::GetWindowHandle()) ||
-                    !Render::ImGuiManager::Init()) {
-                    Utils::Logger::Error("Renderer recovery failed; stopping application");
-                    state_.running = false;
-                    break;
-                }
-                vsyncInitialized_ = false;
+            if (Render::Menu::IsOpen() || Features::FeatureManager::HasEnabledFeatures()) {
+                const auto gameSnapshot = GameManager::GetSnapshot();
+                const Features::FeatureFrame featureFrame{*gameSnapshot, frameSettings};
+                Features::FeatureManager::UpdateAll(featureFrame);
+                Render::ImGuiManager::NewFrame();
+                Render::Menu::Render();
+                Render::DrawList drawList;
+                Features::FeatureManager::RenderAll(featureFrame, drawList);
+                Render::ImGuiManager::Render();
+            }
+            SetGameUpdatesNeeded(Features::FeatureManager::HasEnabledFeatures());
+
+            if (!Render::Renderer::EndFrame(frameSettings.performance.vsyncEnabled)) {
+                if (!RecoverRendering()) break;
+                pacer.PaceTo(frameStart, std::chrono::milliseconds(50));
                 continue;
             }
 
-            auto frameEnd = std::chrono::steady_clock::now();
-            float frameTimeMs = std::chrono::duration<float, std::milli>(frameEnd - frameStart).count();
-            overlayFrameTimeMs_.store(frameTimeMs);
-
-            // Read VSync/fps settings under shared_lock
-            const auto renderSettings = Config::CopySettings();
-            const bool vsyncEnabled = renderSettings.performance.vsyncEnabled;
-            const int fpsLimit = renderSettings.performance.fpsLimit;
-
-            // Apply VSync only when state changes
-            if (!vsyncInitialized_ || vsyncEnabled != vsyncEnabled_) {
-                Render::Renderer::SetVSync(vsyncEnabled);
-                vsyncEnabled_ = vsyncEnabled;
-                vsyncInitialized_ = true;
-            }
-
-            if (!vsyncEnabled) {
-                int fps = fpsLimit;
-                if (fps <= 0) fps = Constants::DEFAULT_FPS_LIMIT;
-                fps = (std::clamp)(fps, 10, 500);
-
-                const auto frameTimeTarget = std::chrono::duration<double>(1.0 / fps);
-                auto timeTaken = std::chrono::steady_clock::now() - frameStart;
-                if (timeTaken < frameTimeTarget) {
-                    std::this_thread::sleep_for(frameTimeTarget - timeTaken);
-                } else {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                }
-            }
+            int fps = frameSettings.performance.fpsLimit;
+            if (fps <= 0) fps = Constants::DEFAULT_FPS_LIMIT;
+            fps = (std::clamp)(fps, 10, 500);
+            pacer.PaceTo(frameStart, std::chrono::duration<double>(1.0 / fps));
         }
     } catch (const std::exception& e) {
         Utils::Logger::Error("RenderLoop exception: %s", e.what());
@@ -304,13 +386,82 @@ void Application::RenderLoop() {
     Shutdown();
 }
 
-void Application::ProcessInput() {
-    Input::InputManager::Poll();
-
-    if (Input::InputManager::IsKeyPressed(VK_INSERT)) {
-        Render::Menu::Toggle();
-        state_.menuOpen = Render::Menu::IsOpen();
+void Application::ProcessInput(bool overlayEscapePressed) {
+    const bool insert = Input::InputManager::IsKeyPressed(VK_INSERT);
+    const bool menuOpen = Render::Menu::IsOpen();
+    if (!insert && !menuOpen && !pendingMenuWindow_ && !pendingMenuRestore_) {
+        return;
     }
+
+    const bool escapePressed = Input::InputManager::IsKeyPressed(VK_ESCAPE);
+    const bool escapeDown = Input::InputManager::IsKeyDown(VK_ESCAPE);
+    const HWND game = Render::Overlay::GetCS2WindowHandle();
+    const HWND overlay = Render::Overlay::GetWindowHandle();
+    const HWND foreground = GetForegroundWindow();
+    const auto now = std::chrono::steady_clock::now();
+
+    if (pendingMenuRestore_) {
+        if (game != pendingMenuRestore_ || now >= menuRestoreDeadline_ ||
+            (foreground != game && foreground != overlay)) {
+            pendingMenuRestore_ = nullptr;
+        } else {
+            if (IsForegroundGameWindow(game) && IsDesktopCursorVisible() &&
+                Input::InputManager::SendEscapeToForeground(game)) {
+                pendingMenuRestore_ = nullptr;
+            }
+            return;
+        }
+    }
+
+    if (menuOpen) {
+        if (foreground != overlay) {
+            closeOnEscapeRelease_ = false;
+        } else if (escapePressed || overlayEscapePressed) {
+            closeOnEscapeRelease_ = true;
+        }
+        // Keep focus until the physical key is released so its repeats stay out of the game.
+        if (escapeDown || (!insert && !closeOnEscapeRelease_)) return;
+        closeOnEscapeRelease_ = false;
+        if (game && game == gameMenuOpenedByOverlay_ &&
+            (foreground == overlay || foreground == game)) {
+            pendingMenuRestore_ = game;
+            menuRestoreDeadline_ = now + kGameMenuHandoff;
+        }
+        gameMenuOpenedByOverlay_ = nullptr;
+        Render::Menu::Toggle();
+        state_.menuOpen = false;
+        return;
+    }
+
+    gameMenuOpenedByOverlay_ = nullptr;
+    if (pendingMenuWindow_) {
+        if (escapePressed || game != pendingMenuWindow_ || foreground != game) {
+            pendingMenuWindow_ = nullptr;
+            return;
+        }
+        if (insert) {
+            pendingMenuWindow_ = nullptr;
+            pendingMenuRestore_ = game;
+            menuRestoreDeadline_ = now + kGameMenuHandoff;
+            return;
+        }
+        const bool cursorReleased = IsDesktopCursorVisible();
+        if (now < menuOpenDeadline_ && !cursorReleased) return;
+        if (cursorReleased) gameMenuOpenedByOverlay_ = game;
+        pendingMenuWindow_ = nullptr;
+    } else {
+        if (!insert) return;
+        if (IsForegroundGameWindow(game) && !IsDesktopCursorVisible() &&
+            Input::InputManager::SendEscapeToForeground(game)) {
+            // Let the game consume Esc and release the cursor before taking focus.
+            pendingMenuWindow_ = game;
+            menuOpenDeadline_ = now + kGameMenuHandoff;
+            return;
+        }
+    }
+
+    Render::Menu::Toggle();
+    state_.menuOpen = Render::Menu::IsOpen();
 }
 
 void Application::CheckOffsetsUpdate() {

@@ -11,7 +11,7 @@ bool HasRequiredOffsets(const OffsetSet& parsed) {
 
 } // namespace
 
-bool OffsetLoader::LoadOffsets() {
+bool OffsetLoader::LoadOffsets(const std::stop_token &stopToken) {
     auto files = fileLoader.LoadFromCacheDir();
 
     if (files.hasAny()) {
@@ -24,7 +24,8 @@ bool OffsetLoader::LoadOffsets() {
         }
 
         std::cout << "[!] Some offsets missing from cache, trying GitHub...\n";
-        auto ghFiles = fileLoader.DownloadFromGitHub();
+        if (stopToken.stop_requested()) return false;
+        auto ghFiles = fileLoader.DownloadFromGitHub(stopToken);
         if (!ghFiles.offsetsJson.empty() && !ghFiles.clientJson.empty()) {
             auto ghParsed = parser.Parse(ghFiles);
             applier.LogStatus(ghParsed);
@@ -46,13 +47,13 @@ bool OffsetLoader::LoadOffsets() {
         return false;
     }
 
-    auto ghFiles = fileLoader.DownloadFromGitHub();
+    auto ghFiles = fileLoader.DownloadFromGitHub(stopToken);
     if (!ghFiles.offsetsJson.empty() && !ghFiles.clientJson.empty()) {
         auto parsed = parser.Parse(ghFiles);
         applier.LogStatus(parsed);
         if (HasRequiredOffsets(parsed) && applier.Validate(parsed)) {
             if (!fileLoader.SaveToCacheDir(ghFiles.offsetsJson,
-                                           ghFiles.clientJson)) {
+                                            ghFiles.clientJson)) {
                 std::cout << "[!] Offsets are valid but the cache could not be saved.\n";
             }
             applier.Apply(parsed);
@@ -88,9 +89,10 @@ bool OffsetLoader::ReloadOffsets() {
     return false;
 }
 
-bool OffsetLoader::ForceUpdateFromGitHub() {
+bool OffsetLoader::ForceUpdateFromGitHub(const std::stop_token &stopToken) {
     std::cout << "[+] Forcing offset update from GitHub...\n";
-    auto ghFiles = fileLoader.DownloadFromGitHub();
+    if (stopToken.stop_requested()) return false;
+    auto ghFiles = fileLoader.DownloadFromGitHub(stopToken);
     if (!ghFiles.offsetsJson.empty() && !ghFiles.clientJson.empty()) {
         auto parsed = parser.Parse(ghFiles);
         if (HasRequiredOffsets(parsed) && applier.Validate(parsed)) {

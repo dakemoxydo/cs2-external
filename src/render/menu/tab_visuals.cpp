@@ -1,6 +1,7 @@
 #include "tab_visuals.h"
 #include "ui_components.h"
 #include "config/settings.h"
+#include "core/game/game_manager.h"
 #include "features/esp/esp_config.h"
 #include <algorithm>
 #include <imgui.h>
@@ -29,15 +30,19 @@ void RenderPlayerEspCard(Config::GlobalSettings &settings) {
     return;
   }
 
-  UI::SectionHeader("Player ESP", "Core player overlays and box presentation.");
+  UI::SectionHeader("Player ESP", "Boxes, labels and health bars.");
 
   bool espEnabled = settings.esp.enabled;
-  if (UI::SettingToggle("Master Enable", &espEnabled)) {
+  if (UI::SettingToggle("Player overlay", &espEnabled)) {
     Commit([&](auto &state) { state.esp.enabled = espEnabled; });
     settings.esp.enabled = espEnabled;
   }
 
   if (settings.esp.enabled) {
+    if (Core::GameManager::GetSnapshot()->localPawn == 0) {
+      UI::HelpText("Waiting for active player data.");
+    }
+
     bool chamsEnabled = settings.chams.enabled;
     if (UI::SettingToggle("Chams", &chamsEnabled)) {
       Commit([&](auto &state) { state.chams.enabled = chamsEnabled; });
@@ -45,7 +50,7 @@ void RenderPlayerEspCard(Config::GlobalSettings &settings) {
     }
 
     bool showTeammates = settings.esp.showTeammates;
-    if (UI::SettingToggle("Team Check", &showTeammates)) {
+    if (UI::SettingToggle("Show teammates", &showTeammates)) {
       Commit([&](auto &state) { state.esp.showTeammates = showTeammates; });
       settings.esp.showTeammates = showTeammates;
     }
@@ -422,30 +427,23 @@ void RenderEffectColorsCard(Config::GlobalSettings &settings) {
 
 void RenderTabVisuals(int subTab) {
   Config::GlobalSettings settings = Config::CopySettings();
-  const float gap = 14.0f;
-  const float totalWidth = ImGui::GetContentRegionAvail().x;
-  const float columnWidth = (totalWidth - gap) * 0.5f;
 
-  ImGui::BeginChild("VisualsLeftColumn", ImVec2(columnWidth, 0.0f), false,
-                    ImGuiWindowFlags_None);
-  if (subTab == 0) {
-    RenderPlayerEspCard(settings);
-  } else {
-    RenderEffectsCard(settings);
-  }
-  ImGui::EndChild();
-
-  ImGui::SameLine(0.0f, gap);
-
-  ImGui::BeginChild("VisualsRightColumn", ImVec2(0.0f, 0.0f), false,
-                    ImGuiWindowFlags_None);
-  if (subTab == 0) {
-    RenderVisibilityCard(settings);
-    RenderTraceCard(settings);
-  } else {
-    RenderEffectColorsCard(settings);
-  }
-  ImGui::EndChild();
+  UI::SettingsColumns(
+      [&] {
+      if (subTab == 0) {
+        RenderPlayerEspCard(settings);
+      } else {
+        RenderEffectsCard(settings);
+      }
+      },
+      [&] {
+      if (subTab == 0) {
+        RenderVisibilityCard(settings);
+        RenderTraceCard(settings);
+      } else {
+        RenderEffectColorsCard(settings);
+      }
+      });
 }
 
 } // namespace Render
