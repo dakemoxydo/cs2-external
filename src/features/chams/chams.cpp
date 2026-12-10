@@ -1,6 +1,8 @@
 #include "chams.h"
 #include "chams_config.h"
+#include "chams_pose.h"
 #include "config/settings.h"
+#include "core/constants.h"
 #include "core/game/game_manager.h"
 #include "features/feature_frame.h"
 #include "core/sdk/entity.h"
@@ -21,10 +23,10 @@
 #include <memory>
 #include <limits>
 #include <nlohmann/json.hpp>
-#include <unordered_set>
 #include <shared_mutex>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -37,8 +39,12 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 using json = nlohmann::json;
+using ChamsPose::BoneMatrix3x4;
 
 constexpr int kMaxBones = 128;
+constexpr float kMetersPerSourceUnit = 0.0254f;
+constexpr std::string_view kDefaultTModel = "tm_phoenix";
+constexpr std::string_view kDefaultCtModel = "ctm_sas";
 
 struct ChamsSnapshot {
   bool enabled = false;
@@ -63,78 +69,6 @@ struct PreviewSettings {
   bool teammate = false;
 };
 
-struct BoneMatrix3x4 {
-  float m[3][4]{};
-
-  static BoneMatrix3x4 Identity() {
-    BoneMatrix3x4 out{};
-    out.m[0][0] = 1.0f;
-    out.m[1][1] = 1.0f;
-    out.m[2][2] = 1.0f;
-    return out;
-  }
-
-  static BoneMatrix3x4 Lerp(const BoneMatrix3x4 &a, const BoneMatrix3x4 &b,
-                            float t) {
-    BoneMatrix3x4 out{};
-    for (int row = 0; row < 3; ++row) {
-      for (int col = 0; col < 4; ++col) {
-        out.m[row][col] = a.m[row][col] + (b.m[row][col] - a.m[row][col]) * t;
-      }
-    }
-    return out;
-  }
-
-  BoneMatrix3x4 Multiply(const BoneMatrix3x4 &other) const {
-    BoneMatrix3x4 out{};
-    for (int row = 0; row < 3; ++row) {
-      out.m[row][0] = m[row][0] * other.m[0][0] + m[row][1] * other.m[1][0] +
-                      m[row][2] * other.m[2][0];
-      out.m[row][1] = m[row][0] * other.m[0][1] + m[row][1] * other.m[1][1] +
-                      m[row][2] * other.m[2][1];
-      out.m[row][2] = m[row][0] * other.m[0][2] + m[row][1] * other.m[1][2] +
-                      m[row][2] * other.m[2][2];
-      out.m[row][3] = m[row][0] * other.m[0][3] + m[row][1] * other.m[1][3] +
-                      m[row][2] * other.m[2][3] + m[row][3];
-    }
-    return out;
-  }
-
-  SDK::Vector3 GetOrigin() const { return {m[0][3], m[1][3], m[2][3]}; }
-
-  bool IsValid() const {
-    for (const auto &row : m) {
-      for (float value : row) {
-        if (!std::isfinite(value)) {
-          return false;
-        }
-      }
-    }
-
-    return std::abs(m[0][3]) < 50000.0f && std::abs(m[1][3]) < 50000.0f &&
-           std::abs(m[2][3]) < 50000.0f;
-  }
-
-  void To4x4RowMajor(float out[16]) const {
-    out[0] = m[0][0];
-    out[1] = m[0][1];
-    out[2] = m[0][2];
-    out[3] = m[0][3];
-    out[4] = m[1][0];
-    out[5] = m[1][1];
-    out[6] = m[1][2];
-    out[7] = m[1][3];
-    out[8] = m[2][0];
-    out[9] = m[2][1];
-    out[10] = m[2][2];
-    out[11] = m[2][3];
-    out[12] = 0.0f;
-    out[13] = 0.0f;
-    out[14] = 0.0f;
-    out[15] = 1.0f;
-  }
-};
-
 struct MeshVertex {
   SDK::Vector3 position{};
   SDK::Vector3 normal{};
@@ -152,31 +86,16 @@ struct GpuVertex {
 struct SkinnedMesh {
   std::vector<MeshVertex> vertices;
   std::vector<uint32_t> indices;
-  std::vector<BoneMatrix3x4> inverseBindMatrices;
-  std::vector<BoneMatrix3x4> bindPoseMatrices;
-  std::vector<int16_t> gltfToGameBoneMap;
+  std::vector<int> jointToBodyBone;
+  ChamsPose::BindPositions bindPositions{};
+  ChamsPose::ModelBoneOrder modelBoneOrder;
   SDK::Vector3 boundsMin = {};
   SDK::Vector3 boundsMax = {};
   ComPtr<ID3D11Buffer> vertexBuffer;
   ComPtr<ID3D11Buffer> indexBuffer;
-  uint32_t vertexCount = 0;
   uint32_t indexCount = 0;
 
-  bool IsLoaded() const { return !vertices.empty() && !indices.empty(); }
-
-  void Reset() {
-    vertices.clear();
-    indices.clear();
-    inverseBindMatrices.clear();
-    bindPoseMatrices.clear();
-    gltfToGameBoneMap.clear();
-    boundsMin = {};
-    boundsMax = {};
-    vertexBuffer.Reset();
-    indexBuffer.Reset();
-    vertexCount = 0;
-    indexCount = 0;
-  }
+  bool IsUploaded() const { return vertexBuffer && indexBuffer; }
 };
 
 struct DrawCommand {
@@ -189,17 +108,13 @@ struct DrawCommand {
   int materialType = 1;
 };
 
-struct LiveBonePose {
-  BoneMatrix3x4 matrix = BoneMatrix3x4::Identity();
-  bool hasOrientation = false;
-};
-
 struct AccessorInfo {
   int bufferView = -1;
   int byteOffset = 0;
   int componentType = 0;
   int count = 0;
   std::string type;
+  bool normalized = false;
 };
 
 struct BufferViewInfo {
@@ -381,6 +296,8 @@ PS_INPUT VS_Skinning(VS_INPUT input) {
   output.WorldPos = skinnedPos.xyz;
   output.WorldNormal = normalize(skinnedNormal);
   output.Position = mul(g_ViewProjection, skinnedPos);
+  // Use reversed depth from clip w for both the game and preview projections.
+  output.Position.z = 0.01f * skinnedPos.w;
   return output;
 }
 
@@ -436,51 +353,61 @@ ChamsSnapshot SnapshotChams(const ChamsConfig &settings) {
   return snapshot;
 }
 
+std::string AgentModelStem(int team, std::string_view resourceName) {
+  const size_t separator = resourceName.find_last_of("/\\");
+  std::string stem(resourceName.substr(separator == std::string_view::npos
+                                          ? 0
+                                          : separator + 1));
+  for (char &ch : stem) {
+    if (ch >= 'A' && ch <= 'Z') {
+      ch = static_cast<char>(ch - 'A' + 'a');
+    }
+  }
+  if (stem.ends_with(".vmdl_c")) {
+    stem.resize(stem.size() - 7);
+  } else if (stem.ends_with(".vmdl")) {
+    stem.resize(stem.size() - 5);
+  }
+  const std::string_view prefix = team == 2 ? "tm_" : "ctm_";
+  if (!stem.starts_with(prefix) || stem.size() == prefix.size() ||
+      stem.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") !=
+          std::string::npos) {
+    return {};
+  }
+  return stem;
+}
+
 std::filesystem::path FindAssetPath(const std::string &filename) {
-  char exePath[MAX_PATH] = {};
-  const DWORD exePathLen = GetModuleFileNameA(nullptr, exePath, MAX_PATH);
-  if (exePathLen == 0 || exePathLen >= MAX_PATH) {
-    // Resolve failed or was truncated: searching from a bogus root would
-    // walk the whole drive, so fall through to the CWD probe only.
-    Utils::Logger::Warn(
-        "Chams asset search: GetModuleFileNameA failed or truncated");
-  }
-  std::filesystem::path current = std::filesystem::path(exePath).parent_path();
-
-  for (int i = 0; i < 6; ++i) {
-    const auto candidate = current / "assets" / "models" / filename;
-    if (std::filesystem::exists(candidate)) {
-      return candidate;
+  const auto relative = std::filesystem::path("assets") / "player_preview" / filename;
+  wchar_t exePath[MAX_PATH]{};
+  const DWORD length = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+  std::error_code error;
+  if (length > 0 && length < MAX_PATH) {
+    auto directory = std::filesystem::path(exePath).parent_path();
+    for (int i = 0; i < 6 && !directory.empty(); ++i) {
+      const auto candidate = directory / relative;
+      if (std::filesystem::is_regular_file(candidate, error)) {
+        return candidate;
+      }
+      const auto parent = directory.parent_path();
+      if (parent == directory) break;
+      directory = parent;
     }
-    if (!current.has_parent_path()) {
-      break;
-    }
-    current = current.parent_path();
   }
-
-  const auto cwdCandidate =
-      std::filesystem::current_path() / "assets" / "models" / filename;
-  if (std::filesystem::exists(cwdCandidate)) {
-    return cwdCandidate;
-  }
-
-  return {};
+  return std::filesystem::is_regular_file(relative, error) ? relative
+                                                          : std::filesystem::path{};
 }
 
 BoneMatrix3x4 ConvertInverseBindMatrix(const float *columnMajor4x4) {
+  // Source 2 Viewer exports model coordinates as (Y, Z, X) in metres.
+  // The bone-local axes are preserved, with only their units converted.
   BoneMatrix3x4 out{};
-  out.m[0][0] = columnMajor4x4[0];
-  out.m[0][1] = columnMajor4x4[4];
-  out.m[0][2] = columnMajor4x4[8];
-  out.m[0][3] = columnMajor4x4[12];
-  out.m[1][0] = columnMajor4x4[1];
-  out.m[1][1] = columnMajor4x4[5];
-  out.m[1][2] = columnMajor4x4[9];
-  out.m[1][3] = columnMajor4x4[13];
-  out.m[2][0] = columnMajor4x4[2];
-  out.m[2][1] = columnMajor4x4[6];
-  out.m[2][2] = columnMajor4x4[10];
-  out.m[2][3] = columnMajor4x4[14];
+  for (int row = 0; row < 3; ++row) {
+    out.m[row][0] = columnMajor4x4[8 + row];
+    out.m[row][1] = columnMajor4x4[row];
+    out.m[row][2] = columnMajor4x4[4 + row];
+    out.m[row][3] = columnMajor4x4[12 + row] / kMetersPerSourceUnit;
+  }
   return out;
 }
 
@@ -643,13 +570,79 @@ const T *AccessorElement(const uint8_t *binData,
   return reinterpret_cast<const T *>(base);
 }
 
+bool ReadJointBindings(const json &nodes, const json &skin, const uint8_t *binData,
+                       const std::vector<AccessorInfo> &accessors,
+                       const std::vector<BufferViewInfo> &bufferViews,
+                       SkinnedMesh &mesh) {
+  const auto joints = skin.at("joints").get<std::vector<int>>();
+  const int ibmIndex = skin.at("inverseBindMatrices").get<int>();
+  if (ibmIndex < 0 || static_cast<size_t>(ibmIndex) >= accessors.size() ||
+      joints.empty() || joints.size() > kMaxBones) {
+    return false;
+  }
+  const auto &ibmAccessor = accessors[ibmIndex];
+  if (ibmAccessor.componentType != 5126 || ibmAccessor.type != "MAT4" ||
+      ibmAccessor.count != static_cast<int>(joints.size())) {
+    return false;
+  }
+
+  const int nodeCount = static_cast<int>(nodes.size());
+  std::vector<int> parent(nodeCount, -1);
+  for (int i = 0; i < nodeCount; ++i) {
+    for (const int child : nodes[i].value("children", std::vector<int>{})) {
+      if (child < 0 || child >= nodeCount || parent[child] != -1) return false;
+      parent[child] = i;
+    }
+  }
+
+  std::vector<int> anchorByNode(nodeCount, -1);
+  std::array<bool, BONE_COUNT> mapped{};
+  mesh.modelBoneOrder.fill(-1);
+  for (size_t joint = 0; joint < joints.size(); ++joint) {
+    const int node = joints[joint];
+    if (node < 0 || node >= nodeCount) return false;
+    const auto name = nodes[node].value("name", std::string{});
+    const auto binding = std::find_if(
+        std::begin(ChamsPose::kBodyBones), std::end(ChamsPose::kBodyBones),
+        [&](const auto &bone) { return bone.name == name; });
+    if (binding == std::end(ChamsPose::kBodyBones)) continue;
+
+    const auto inverseBind = ConvertInverseBindMatrix(AccessorElement<float>(
+        binData, accessors, bufferViews, ibmIndex, static_cast<int>(joint)));
+    if (!inverseBind.IsValid()) return false;
+    mesh.bindPositions[binding->index] = InvertRigidMatrix(inverseBind).GetOrigin();
+    mesh.modelBoneOrder[binding->index] = static_cast<int>(joint);
+    anchorByNode[node] = binding->index;
+    mapped[binding->index] = true;
+  }
+  for (const auto &bone : ChamsPose::kBodyBones) {
+    if (!mapped[bone.index]) return false;
+  }
+
+  // Fingers and gear inherit the nearest tracked ancestor's skin transform.
+  // This keeps their bind offsets without assuming the two rigs share indices.
+  mesh.jointToBodyBone.reserve(joints.size());
+  for (int node : joints) {
+    int depth = 0;
+    while (node >= 0 && anchorByNode[node] < 0) {
+      if (++depth > nodeCount) return false;
+      node = parent[node];
+    }
+    mesh.jointToBodyBone.push_back(node >= 0 ? anchorByNode[node] : BONE_PELVIS);
+  }
+  return true;
+}
+
 bool LoadGlbMesh(const std::filesystem::path &path, SkinnedMesh &mesh) {
   std::ifstream file(path, std::ios::binary | std::ios::ate);
   if (!file.is_open()) {
     return false;
   }
 
-  const size_t fileSize = static_cast<size_t>(file.tellg());
+  const auto size = file.tellg();
+  constexpr std::streamoff maxAssetSize = 64 * 1024 * 1024;
+  if (size < 20 || size > maxAssetSize) return false;
+  const size_t fileSize = static_cast<size_t>(size);
   file.seekg(0);
   std::vector<uint8_t> fileData(fileSize);
   file.read(reinterpret_cast<char *>(fileData.data()),
@@ -660,10 +653,6 @@ bool LoadGlbMesh(const std::filesystem::path &path, SkinnedMesh &mesh) {
     return false;
   }
   file.close();
-
-  if (fileSize < 20) {
-    return false;
-  }
 
   // vector<uint8_t> has no alignment guarantee: memcpy instead of
   // reinterpret_cast, which is both an alignment and a strict-aliasing hazard.
@@ -736,7 +725,8 @@ bool LoadGlbMesh(const std::filesystem::path &path, SkinnedMesh &mesh) {
                          accessor.value("byteOffset", 0),
                          accessor.value("componentType", 0),
                          accessor.value("count", 0),
-                         accessor.value("type", std::string("SCALAR"))});
+                         accessor.value("type", std::string("SCALAR")),
+                         accessor.value("normalized", false)});
   }
 
   const size_t binSize = static_cast<size_t>(binLength);
@@ -756,42 +746,27 @@ bool LoadGlbMesh(const std::filesystem::path &path, SkinnedMesh &mesh) {
     const size_t elementSize = static_cast<size_t>(ComponentCountForType(accessor.type)) *
                                static_cast<size_t>(ComponentSize(accessor.componentType));
     const size_t stride = AccessorStride(accessor, view);
-    if (stride < elementSize || accessor.byteOffset > view.byteLength ||
-        (accessor.count > 0 &&
-         static_cast<size_t>(accessor.count - 1) >
-             (view.byteLength - accessor.byteOffset - elementSize) / stride)) {
+    if (stride < elementSize || accessor.byteOffset > view.byteLength) {
+      return false;
+    }
+    const auto available = view.byteLength - accessor.byteOffset;
+    if (accessor.count > 0 &&
+        (available < elementSize || static_cast<size_t>(accessor.count - 1) >
+                                        (available - elementSize) / stride)) {
       return false;
     }
   }
 
-  const auto &skin = gltf["skins"][0];
-  if (!skin.contains("joints") || !skin.contains("inverseBindMatrices")) {
-    return false;
-  }
-
-  const int ibmIndex = skin["inverseBindMatrices"].get<int>();
-  if (ibmIndex < 0 || ibmIndex >= static_cast<int>(accessors.size())) return false;
-  const auto &ibmAccessor = accessors[ibmIndex];
-  mesh.inverseBindMatrices.resize(static_cast<size_t>(ibmAccessor.count));
-  mesh.bindPoseMatrices.resize(static_cast<size_t>(ibmAccessor.count));
   const uint8_t *binData = &fileData[chunkOffset];
-  for (int i = 0; i < ibmAccessor.count; ++i) {
-    const float *matrixPtr = AccessorElement<float>(
-        binData, accessors, bufferViews, ibmIndex, i);
-    mesh.inverseBindMatrices[static_cast<size_t>(i)] =
-        ConvertInverseBindMatrix(matrixPtr);
-    mesh.bindPoseMatrices[static_cast<size_t>(i)] =
-        InvertRigidMatrix(mesh.inverseBindMatrices[static_cast<size_t>(i)]);
-  }
-
-  mesh.gltfToGameBoneMap.resize(skin["joints"].size());
-  for (size_t i = 0; i < mesh.gltfToGameBoneMap.size(); ++i) {
-    mesh.gltfToGameBoneMap[i] = static_cast<int16_t>(i);
+  if (gltf["skins"].size() != 1 ||
+      !ReadJointBindings(gltf["nodes"], gltf["skins"][0], binData, accessors,
+                         bufferViews, mesh)) {
+    return false;
   }
 
   std::vector<PrimitiveSource> primitiveSources;
   for (const auto &node : gltf["nodes"]) {
-    if (!node.contains("mesh") || !node.contains("skin")) {
+    if (!node.contains("mesh") || node.value("skin", -1) != 0) {
       continue;
     }
 
@@ -831,6 +806,25 @@ bool LoadGlbMesh(const std::filesystem::path &path, SkinnedMesh &mesh) {
        const auto &weightsInfo = accessors[weightsAccessor];
        const auto &indicesInfo = accessors[indicesAccessor];
 
+       const bool supportedWeights = weightsInfo.componentType == 5126 ||
+           (weightsInfo.normalized && (weightsInfo.componentType == 5121 ||
+                                       weightsInfo.componentType == 5123));
+       if (primitive.value("mode", 4) != 4 ||
+           positionInfo.componentType != 5126 || positionInfo.type != "VEC3" ||
+           (jointsInfo.componentType != 5121 && jointsInfo.componentType != 5123) ||
+           jointsInfo.type != "VEC4" || !supportedWeights ||
+           weightsInfo.type != "VEC4" || indicesInfo.type != "SCALAR" ||
+           indicesInfo.count % 3 != 0) {
+         return false;
+       }
+       if (normalAccessor >= 0) {
+         const auto &normalInfo = accessors[normalAccessor];
+         if (normalInfo.componentType != 5126 || normalInfo.type != "VEC3" ||
+             normalInfo.count < positionInfo.count) {
+           return false;
+         }
+       }
+
        // All per-vertex attributes must have the same element count; the
        // vertex loop is bounded by positionInfo.count, so a smaller JOINTS or
        // WEIGHTS accessor would read past its bufferView.
@@ -851,7 +845,9 @@ bool LoadGlbMesh(const std::filesystem::path &path, SkinnedMesh &mesh) {
         MeshVertex vertex{};
         const float *positionPtr = AccessorElement<float>(
             binData, accessors, bufferViews, positionAccessor, vertexIndex);
-        vertex.position = {positionPtr[0], positionPtr[1], positionPtr[2]};
+        vertex.position = {positionPtr[2] / kMetersPerSourceUnit,
+                           positionPtr[0] / kMetersPerSourceUnit,
+                           positionPtr[1] / kMetersPerSourceUnit};
 
         if (jointsInfo.componentType == 5121) {
           const uint8_t *jointPtr = AccessorElement<uint8_t>(
@@ -867,25 +863,28 @@ bool LoadGlbMesh(const std::filesystem::path &path, SkinnedMesh &mesh) {
           }
         }
 
-        // The bone constant buffer holds kMaxBones entries and the shader
-        // indexes g_BoneMatrices[jointIndex] directly. Any joint index >=
-        // kMaxBones would read past the end of the buffer (undefined GPU
-        // behavior / garbage skinning). Reject meshes that exceed it.
         for (int i = 0; i < 4; ++i) {
-          if (vertex.jointIndices[static_cast<size_t>(i)] >=
-              static_cast<uint16_t>(kMaxBones)) {
-            Utils::Logger::Error(
-                "Chams mesh has joint index %u >= kMaxBones (%d); rejecting",
-                static_cast<unsigned>(vertex.jointIndices[static_cast<size_t>(i)]),
-                kMaxBones);
+          if (vertex.jointIndices[static_cast<size_t>(i)] >= mesh.jointToBodyBone.size()) {
             return false;
           }
         }
 
-        const float *weightPtr = AccessorElement<float>(
-            binData, accessors, bufferViews, weightsAccessor, vertexIndex);
-        for (int i = 0; i < 4; ++i) {
-          vertex.weights[static_cast<size_t>(i)] = weightPtr[i];
+        if (weightsInfo.componentType == 5121) {
+          const auto *weights = AccessorElement<uint8_t>(
+              binData, accessors, bufferViews, weightsAccessor, vertexIndex);
+          for (size_t i = 0; i < vertex.weights.size(); ++i) {
+            vertex.weights[i] = weights[i] / 255.0f;
+          }
+        } else if (weightsInfo.componentType == 5123) {
+          const auto *weights = AccessorElement<uint16_t>(
+              binData, accessors, bufferViews, weightsAccessor, vertexIndex);
+          for (size_t i = 0; i < vertex.weights.size(); ++i) {
+            vertex.weights[i] = weights[i] / 65535.0f;
+          }
+        } else {
+          const auto *weights = AccessorElement<float>(
+              binData, accessors, bufferViews, weightsAccessor, vertexIndex);
+          std::copy_n(weights, vertex.weights.size(), vertex.weights.begin());
         }
 
         const float sum = vertex.weights[0] + vertex.weights[1] +
@@ -955,9 +954,9 @@ bool LoadGlbMesh(const std::filesystem::path &path, SkinnedMesh &mesh) {
       const float *normalPtr = AccessorElement<float>(
           binData, accessors, bufferViews, primitiveSource.normalAccessor,
           static_cast<int>(i));
-      mesh.vertices[primitiveSource.baseVertex + i].normal = {normalPtr[0],
-                                                              normalPtr[1],
-                                                              normalPtr[2]};
+      mesh.vertices[primitiveSource.baseVertex + i].normal = {normalPtr[2],
+                                                              normalPtr[0],
+                                                              normalPtr[1]};
     }
   }
 
@@ -973,13 +972,12 @@ bool LoadGlbMesh(const std::filesystem::path &path, SkinnedMesh &mesh) {
   }
   mesh.boundsMin = boundsMin;
   mesh.boundsMax = boundsMax;
-  mesh.vertexCount = static_cast<uint32_t>(mesh.vertices.size());
   mesh.indexCount = static_cast<uint32_t>(mesh.indices.size());
   return true;
 }
 
 bool UploadMeshToGpu(ID3D11Device *device, SkinnedMesh &mesh) {
-  if (!device || !mesh.IsLoaded()) {
+  if (!device || mesh.vertices.empty() || mesh.indices.empty()) {
     return false;
   }
 
@@ -1030,72 +1028,6 @@ bool UploadMeshToGpu(ID3D11Device *device, SkinnedMesh &mesh) {
                                         mesh.indexBuffer.GetAddressOf()));
 }
 
-BoneMatrix3x4 MakeTranslationBoneMatrix(const SDK::Vector3 &position) {
-  BoneMatrix3x4 matrix = BoneMatrix3x4::Identity();
-  matrix.m[0][3] = position.x;
-  matrix.m[1][3] = position.y;
-  matrix.m[2][3] = position.z;
-  return matrix;
-}
-
-bool IsFiniteVector(const SDK::Vector3 &value) {
-  return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
-}
-
-BoneMatrix3x4 MakeOrientedBoneMatrix(const SDK::BoneTransform &transform,
-                                     bool &hasOrientation) {
-  hasOrientation = false;
-  BoneMatrix3x4 matrix = MakeTranslationBoneMatrix(transform.position);
-
-  const float quatLengthSq = transform.qx * transform.qx + transform.qy * transform.qy +
-                             transform.qz * transform.qz + transform.qw * transform.qw;
-  if (!std::isfinite(quatLengthSq) || quatLengthSq < 0.35f || quatLengthSq > 1.65f) {
-    return matrix;
-  }
-
-  const float invQuatLength = 1.0f / std::sqrt(quatLengthSq);
-  const float qx = transform.qx * invQuatLength;
-  const float qy = transform.qy * invQuatLength;
-  const float qz = transform.qz * invQuatLength;
-  const float qw = transform.qw * invQuatLength;
-  const float scale = std::isfinite(transform.scale) && transform.scale > 0.001f &&
-                              transform.scale < 16.0f
-                          ? transform.scale
-                          : 1.0f;
-
-  const float xx = qx * qx;
-  const float yy = qy * qy;
-  const float zz = qz * qz;
-  const float xy = qx * qy;
-  const float xz = qx * qz;
-  const float yz = qy * qz;
-  const float wx = qw * qx;
-  const float wy = qw * qy;
-  const float wz = qw * qz;
-
-  matrix.m[0][0] = (1.0f - 2.0f * (yy + zz)) * scale;
-  matrix.m[0][1] = (2.0f * (xy - wz)) * scale;
-  matrix.m[0][2] = (2.0f * (xz + wy)) * scale;
-
-  matrix.m[1][0] = (2.0f * (xy + wz)) * scale;
-  matrix.m[1][1] = (1.0f - 2.0f * (xx + zz)) * scale;
-  matrix.m[1][2] = (2.0f * (yz - wx)) * scale;
-
-  matrix.m[2][0] = (2.0f * (xz - wy)) * scale;
-  matrix.m[2][1] = (2.0f * (yz + wx)) * scale;
-  matrix.m[2][2] = (1.0f - 2.0f * (xx + yy)) * scale;
-
-  hasOrientation = true;
-  return matrix;
-}
-
-float DistanceSquared(const SDK::Vector3 &a, const SDK::Vector3 &b) {
-  const float dx = a.x - b.x;
-  const float dy = a.y - b.y;
-  const float dz = a.z - b.z;
-  return dx * dx + dy * dy + dz * dz;
-}
-
 class GpuRenderer {
 public:
   bool Initialize(ID3D11Device *device, ID3D11DeviceContext *context);
@@ -1116,6 +1048,8 @@ private:
   bool CreateShaders();
   bool CreateConstantBuffers();
   bool CreatePipelineStates();
+  bool PrepareDepthView(ID3D11RenderTargetView *target);
+  void BindMesh(const DrawCommand &command);
   void UpdateViewProjection(const SDK::Matrix4x4 &viewMatrix, int screenWidth,
                             int screenHeight);
   void UpdateBoneMatrices(std::span<const BoneMatrix3x4> matrices);
@@ -1139,6 +1073,8 @@ private:
   ComPtr<ID3D11RasterizerState> m_rsWireframe;
   ComPtr<ID3D11BlendState> m_blendState;
   ComPtr<ID3D11DepthStencilState> m_depthState;
+  ComPtr<ID3D11DepthStencilView> m_depthView;
+  D3D11_TEXTURE2D_DESC m_depthDesc{};
   std::vector<DrawCommand> m_pendingDraws;
   bool m_initialized = false;
 };
@@ -1170,6 +1106,7 @@ void GpuRenderer::Shutdown() {
   m_rsWireframe.Reset();
   m_blendState.Reset();
   m_depthState.Reset();
+  m_depthView.Reset();
   m_pendingDraws.clear();
   m_device.Reset();
   m_context.Reset();
@@ -1281,7 +1218,7 @@ bool GpuRenderer::CreatePipelineStates() {
   D3D11_RASTERIZER_DESC rasterizerDesc{};
   rasterizerDesc.FillMode = D3D11_FILL_SOLID;
   rasterizerDesc.CullMode = D3D11_CULL_NONE;
-  rasterizerDesc.DepthClipEnable = FALSE;
+  rasterizerDesc.DepthClipEnable = TRUE;
   if (FAILED(m_device->CreateRasterizerState(&rasterizerDesc,
                                              m_rsFill.GetAddressOf()))) {
     return false;
@@ -1309,10 +1246,57 @@ bool GpuRenderer::CreatePipelineStates() {
   }
 
   D3D11_DEPTH_STENCIL_DESC depthDesc{};
-  depthDesc.DepthEnable = FALSE;
-  depthDesc.StencilEnable = FALSE;
+  depthDesc.DepthEnable = TRUE;
+  depthDesc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
+  depthDesc.DepthFunc = D3D11_COMPARISON_GREATER_EQUAL;
   return SUCCEEDED(m_device->CreateDepthStencilState(
       &depthDesc, m_depthState.GetAddressOf()));
+}
+
+bool GpuRenderer::PrepareDepthView(ID3D11RenderTargetView *target) {
+  if (!target) return false;
+  ComPtr<ID3D11Resource> resource;
+  target->GetResource(resource.GetAddressOf());
+  ComPtr<ID3D11Texture2D> texture;
+  if (FAILED(resource.As(&texture))) return false;
+
+  D3D11_TEXTURE2D_DESC color{};
+  texture->GetDesc(&color);
+  if (m_depthView && m_depthDesc.Width == color.Width &&
+      m_depthDesc.Height == color.Height &&
+      m_depthDesc.SampleDesc.Count == color.SampleDesc.Count &&
+      m_depthDesc.SampleDesc.Quality == color.SampleDesc.Quality) {
+    return true;
+  }
+
+  D3D11_TEXTURE2D_DESC depth{};
+  depth.Width = color.Width;
+  depth.Height = color.Height;
+  depth.MipLevels = 1;
+  depth.ArraySize = 1;
+  depth.Format = DXGI_FORMAT_D32_FLOAT;
+  depth.SampleDesc = color.SampleDesc;
+  depth.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+  ComPtr<ID3D11Texture2D> depthTexture;
+  ComPtr<ID3D11DepthStencilView> depthView;
+  if (FAILED(m_device->CreateTexture2D(&depth, nullptr, &depthTexture)) ||
+      FAILED(m_device->CreateDepthStencilView(depthTexture.Get(), nullptr,
+                                               &depthView))) {
+    return false;
+  }
+  m_depthView = std::move(depthView);
+  m_depthDesc = depth;
+  return true;
+}
+
+void GpuRenderer::BindMesh(const DrawCommand &command) {
+  UpdateBoneMatrices(command.combinedMatrices);
+  UINT stride = sizeof(GpuVertex);
+  UINT offset = 0;
+  auto *vertices = command.mesh->vertexBuffer.Get();
+  m_context->IASetVertexBuffers(0, 1, &vertices, &stride, &offset);
+  m_context->IASetIndexBuffer(command.mesh->indexBuffer.Get(),
+                              DXGI_FORMAT_R32_UINT, 0);
 }
 
 void GpuRenderer::UpdateViewProjection(const SDK::Matrix4x4 &viewMatrix,
@@ -1391,8 +1375,14 @@ void GpuRenderer::FlushViewport(const SDK::Matrix4x4 &viewMatrix,
     return;
   }
 
+  auto *renderTarget = Render::Renderer::GetRenderTarget();
+  if (!renderTarget) {
+    m_pendingDraws.clear();
+    return;
+  }
   Render::Renderer::BeginFrame();
   RendererStateGuard guard(m_context.Get());
+  const bool useDepth = PrepareDepthView(renderTarget);
 
   D3D11_VIEWPORT viewport{};
   viewport.TopLeftX = viewportX;
@@ -1409,7 +1399,7 @@ void GpuRenderer::FlushViewport(const SDK::Matrix4x4 &viewMatrix,
 
   float blendFactor[4] = {0, 0, 0, 0};
   m_context->OMSetBlendState(m_blendState.Get(), blendFactor, 0xFFFFFFFFu);
-  m_context->OMSetDepthStencilState(m_depthState.Get(), 0);
+  m_context->OMSetDepthStencilState(useDepth ? m_depthState.Get() : nullptr, 0);
 
   UpdateViewProjection(viewMatrix, static_cast<int>(viewportWidth),
                        static_cast<int>(viewportHeight));
@@ -1420,16 +1410,24 @@ void GpuRenderer::FlushViewport(const SDK::Matrix4x4 &viewMatrix,
   m_context->VSSetConstantBuffers(0, 3, vsBuffers);
   m_context->PSSetConstantBuffers(0, 3, psBuffers);
 
+  if (useDepth) {
+    // Populate depth first so translucent rear surfaces never blend into the
+    // front of the same mesh due to triangle submission order.
+    m_context->ClearDepthStencilView(m_depthView.Get(), D3D11_CLEAR_DEPTH, 0.0f, 0);
+    m_context->OMSetRenderTargets(0, nullptr, m_depthView.Get());
+    m_context->RSSetState(m_rsFill.Get());
+    m_context->PSSetShader(nullptr, nullptr, 0);
+    for (const auto &command : m_pendingDraws) {
+      if (command.renderMode == 1) continue;
+      BindMesh(command);
+      m_context->DrawIndexed(command.mesh->indexCount, 0, 0);
+    }
+  }
+
+  m_context->OMSetRenderTargets(1, &renderTarget,
+                                 useDepth ? m_depthView.Get() : nullptr);
   for (const auto &command : m_pendingDraws) {
-    UpdateBoneMatrices(command.combinedMatrices);
-
-    UINT stride = sizeof(GpuVertex);
-    UINT offset = 0;
-    ID3D11Buffer *vb = command.mesh->vertexBuffer.Get();
-    m_context->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
-    m_context->IASetIndexBuffer(command.mesh->indexBuffer.Get(),
-                                DXGI_FORMAT_R32_UINT, 0);
-
+    BindMesh(command);
     if (command.renderMode == 0 || command.renderMode == 2) {
       UpdateMaterial(command.fillColor, command.wireColor, command.alpha, 0,
                      command.materialType, cameraPos);
@@ -1477,12 +1475,8 @@ public:
       return false;
     }
 
-    if (!LoadMesh("tm_phoenix.glb", tMesh) || !LoadMesh("ctm_sas.glb", ctMesh)) {
-      gpuRenderer.Shutdown();
-      failed = true;
-      return false;
-    }
-
+    tMesh = GetMesh(std::string(kDefaultTModel));
+    ctMesh = GetMesh(std::string(kDefaultCtModel));
     ready = true;
     failed = false;
     Utils::Logger::Info("Chams warmup completed");
@@ -1492,30 +1486,24 @@ public:
   void Shutdown() {
     ready = false;
     failed = false;
-    tMesh.Reset();
-    ctMesh.Reset();
-    previousBones.clear();
+    tMesh = nullptr;
+    ctMesh = nullptr;
+    meshes.clear();
     gpuRenderer.Shutdown();
     resourceDevice.Reset();
   }
 
-  void ResetFrameState() { previousLocalPawn = 0; }
   void SetFrameSettings(const ChamsSnapshot &settings) {
     frameSettings = settings;
   }
   bool CanRenderPreview() const {
-    return ready && !failed && tMesh.IsLoaded() && ctMesh.IsLoaded();
+    return ready && (tMesh || ctMesh);
   }
 
   void Render(const Core::GameSnapshot &snapshot,
               const ChamsSnapshot &settings) {
     if (!ready) {
       return;
-    }
-
-    if (snapshot.localPawn != previousLocalPawn) {
-      previousBones.clear();
-      previousLocalPawn = snapshot.localPawn;
     }
 
     const int screenWidth = Render::Overlay::GetGameWidth();
@@ -1532,48 +1520,22 @@ public:
         continue;
       }
 
-      SkinnedMesh *mesh = SelectMesh(player.team);
-      if (!mesh || !mesh->indexBuffer || mesh->gltfToGameBoneMap.empty()) {
+      if (player.distance > Core::Constants::ESP_MAX_DISTANCE_UNITS / 100.0f) {
         continue;
       }
 
-      auto gameBones = BuildGameBones(
-          player.boneTransforms,
-          static_cast<int>(mesh->gltfToGameBoneMap.size()));
-      if (gameBones.empty()) {
+      SkinnedMesh *mesh = SelectMesh(player.team, player.modelName);
+      if (!mesh) {
         continue;
       }
-
-      RefreshBoneState(player.address, gameBones);
-
+      const auto pose = ChamsPose::BuildSkinMatrices(
+          mesh->bindPositions, player.bonePositions, player.position,
+          &mesh->modelBoneOrder);
+      if (!pose) continue;
       std::vector<BoneMatrix3x4> combined;
-      combined.resize(std::min<size_t>(mesh->inverseBindMatrices.size(), kMaxBones));
-      for (size_t i = 0; i < combined.size(); ++i) {
-        const int mappedIndex =
-            i < mesh->gltfToGameBoneMap.size() ? mesh->gltfToGameBoneMap[i] : -1;
-        if (mappedIndex >= 0 &&
-            mappedIndex < static_cast<int>(gameBones.size()) &&
-            gameBones[static_cast<size_t>(mappedIndex)].matrix.IsValid()) {
-          const LiveBonePose &pose = gameBones[static_cast<size_t>(mappedIndex)];
-          if (pose.hasOrientation) {
-            combined[i] = pose.matrix.Multiply(mesh->inverseBindMatrices[i]);
-          } else {
-            BoneMatrix3x4 currentApprox = mesh->bindPoseMatrices[i];
-            currentApprox.m[0][3] = pose.matrix.m[0][3];
-            currentApprox.m[1][3] = pose.matrix.m[1][3];
-            currentApprox.m[2][3] = pose.matrix.m[2][3];
-            combined[i] = currentApprox.Multiply(mesh->inverseBindMatrices[i]);
-          }
-        } else {
-          combined[i] = BoneMatrix3x4::Identity();
-        }
-      }
-
-      const bool hasAnyValidCombined = std::any_of(
-          combined.begin(), combined.end(),
-          [](const BoneMatrix3x4 &matrix) { return matrix.IsValid(); });
-      if (!hasAnyValidCombined) {
-        continue;
+      combined.reserve(mesh->jointToBodyBone.size());
+      for (const int bone : mesh->jointToBodyBone) {
+        combined.push_back((*pose)[bone]);
       }
 
       const float (&fillColor)[4] = player.isTeammate
@@ -1589,24 +1551,6 @@ public:
       const int renderMode = settings.wireframe ? 2 : 0;
       gpuRenderer.QueueDraw(mesh, std::move(combined), fillColor, settings.wireColor,
                             settings.alpha, renderMode, settings.materialType);
-    }
-
-    // Prune bone-cache entries for players that are no longer present to avoid
-    // unbounded memory growth over a session.
-    {
-      std::unordered_set<uintptr_t> liveAddresses(snapshot.players.size());
-      for (const auto &player : snapshot.players) {
-        if (player.IsValid() && player.IsAlive()) {
-          liveAddresses.insert(player.address);
-        }
-      }
-      for (auto it = previousBones.begin(); it != previousBones.end();) {
-        if (liveAddresses.find(it->first) == liveAddresses.end()) {
-          it = previousBones.erase(it);
-        } else {
-          ++it;
-        }
-      }
     }
 
     gpuRenderer.Flush(snapshot.viewMatrix, snapshot.localEyePos, screenWidth,
@@ -1634,14 +1578,9 @@ public:
       CopyColor(settings.wireColor, neutralWire);
     }
 
-    SkinnedMesh *mesh = teammate ? &ctMesh : &tMesh;
-    if (!mesh || !mesh->vertexBuffer || !mesh->indexBuffer ||
-        mesh->inverseBindMatrices.empty()) {
-      return false;
-    }
-
-    std::vector<BoneMatrix3x4> combined(
-        (std::min)(mesh->inverseBindMatrices.size(), static_cast<size_t>(kMaxBones)));
+    SkinnedMesh *mesh = teammate ? ctMesh : tMesh;
+    if (!mesh) return false;
+    std::vector<BoneMatrix3x4> combined(mesh->jointToBodyBone.size());
 
     const SDK::Vector3 center = {(mesh->boundsMin.x + mesh->boundsMax.x) * 0.5f,
                                  (mesh->boundsMin.y + mesh->boundsMax.y) * 0.5f,
@@ -1682,76 +1621,54 @@ public:
   }
 
 private:
-  bool LoadMesh(const std::string &filename, SkinnedMesh &mesh) {
+  SkinnedMesh *GetMesh(const std::string &stem) {
+    auto [entry, added] = meshes.try_emplace(stem);
+    auto &mesh = entry->second;
+    if (!added) return mesh.IsUploaded() ? &mesh : nullptr;
+
+    const std::string filename = stem + ".glb";
     const auto path = FindAssetPath(filename);
     if (path.empty()) {
-      Utils::Logger::Error("Chams mesh not found: %s", filename.c_str());
-      return false;
+      Utils::Logger::Warn("Chams mesh not found: %s", filename.c_str());
+      return nullptr;
     }
 
-    mesh.Reset();
-    if (!LoadGlbMesh(path, mesh)) {
-      Utils::Logger::Error("Chams mesh load failed: %s", path.string().c_str());
-      return false;
-    }
-    if (!gpuRenderer.UploadMesh(mesh)) {
-      Utils::Logger::Error("Chams GPU upload failed: %s", path.string().c_str());
-      return false;
-    }
-    return true;
-  }
-
-  SkinnedMesh *SelectMesh(int team) {
-    if (team == 2) {
-      return &tMesh;
-    }
-    if (team == 3) {
-      return &ctMesh;
-    }
-    return nullptr;
-  }
-
-  std::vector<LiveBonePose> BuildGameBones(
-      const std::vector<SDK::BoneTransform> &transforms, int boneCount) {
-    std::vector<LiveBonePose> bones;
-    if (boneCount <= 0 || transforms.size() < static_cast<size_t>(boneCount)) {
-      return bones;
-    }
-
-    bones.resize(static_cast<size_t>(boneCount));
-    for (int i = 0; i < boneCount; ++i) {
-      const SDK::BoneTransform &transform = transforms[static_cast<size_t>(i)];
-      if (!IsFiniteVector(transform.position)) {
-        return {};
+    SkinnedMesh loaded;
+    try {
+      if (!LoadGlbMesh(path, loaded)) {
+        Utils::Logger::Error("Chams mesh load failed: %s", filename.c_str());
+        return nullptr;
       }
-      bones[static_cast<size_t>(i)].matrix =
-          MakeOrientedBoneMatrix(transform, bones[static_cast<size_t>(i)].hasOrientation);
+    } catch (const json::exception &error) {
+      Utils::Logger::Error("Chams mesh %s is invalid: %s", filename.c_str(),
+                           error.what());
+      return nullptr;
     }
-    return bones;
+    if (!gpuRenderer.UploadMesh(loaded)) {
+      Utils::Logger::Error("Chams GPU upload failed: %s", filename.c_str());
+      return nullptr;
+    }
+    std::vector<MeshVertex>().swap(loaded.vertices);
+    std::vector<uint32_t>().swap(loaded.indices);
+    mesh = std::move(loaded);
+    return &mesh;
   }
 
-  void RefreshBoneState(uintptr_t entityAddress,
-                         std::vector<LiveBonePose> &bones) {
-    auto &previous = previousBones[entityAddress];
-    if (previous.size() != bones.size()) {
-      previous = bones;
-      return;
+  SkinnedMesh *SelectMesh(int team, std::string_view modelName) {
+    if (team != 2 && team != 3) return nullptr;
+    const auto stem = AgentModelStem(team, modelName);
+    if (!stem.empty()) {
+      if (auto *mesh = GetMesh(stem)) return mesh;
     }
-
-    // Keep the latest valid pose instead of interpolating bones frame-to-frame.
-    // Interpolating skinning matrices causes visible trailing and "rubber" stretching
-    // when animation state updates arrive unevenly. The map itself is only used to
-    // detect size changes and is pruned against the live player set in Render().
-    previous = bones;
+    return team == 2 ? tMesh : ctMesh;
   }
 
   GpuRenderer gpuRenderer;
   ComPtr<ID3D11Device> resourceDevice;
-  SkinnedMesh tMesh;
-  SkinnedMesh ctMesh;
-  std::unordered_map<uintptr_t, std::vector<LiveBonePose>> previousBones;
+  std::unordered_map<std::string, SkinnedMesh> meshes;
+  SkinnedMesh *tMesh = nullptr;
+  SkinnedMesh *ctMesh = nullptr;
   ChamsSnapshot frameSettings{};
-  uintptr_t previousLocalPawn = 0;
   bool ready = false;
   bool failed = false;
 };
@@ -1775,12 +1692,6 @@ bool Chams::Warmup() {
     m_impl = new Impl();
   }
   return m_impl->Warmup();
-}
-
-void Chams::OnDisable() {
-  if (m_impl) {
-    m_impl->ResetFrameState();
-  }
 }
 
 void Chams::Update(const FeatureFrame &frame) {

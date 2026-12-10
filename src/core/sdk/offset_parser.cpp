@@ -92,6 +92,7 @@ OffsetSet OffsetParser::ParseJson(const std::string& offsetsJson, const std::str
                                         "m_vOldOrigin");
         result.m_pGameSceneNode = FindField(clientParsed, baseEntity, "m_pGameSceneNode");
         result.m_modelState = FindField(clientParsed, {"CSkeletonInstance", "CBaseEntity"}, "m_modelState");
+        result.m_ModelName = FindField(clientParsed, {"CModelState"}, "m_ModelName");
         result.m_hPlayerPawn = FindField(clientParsed, controller, "m_hPlayerPawn");
         result.m_iszPlayerName = FindField(clientParsed, controller, "m_iszPlayerName");
         result.m_bIsLocalPlayerController = FindField(clientParsed, {"CBasePlayerController", "CCSPlayerController"}, "m_bIsLocalPlayerController");
@@ -195,6 +196,7 @@ OffsetSet OffsetParser::ParseHpp(const std::string& offsetsHpp, const std::strin
         result.m_pGameSceneNode = ParseHppValue(clientHpp, "CBaseEntity_m_pGameSceneNode");
         result.m_modelState = ParseHppValue(clientHpp, "CSkeletonInstance_m_modelState");
         if (result.m_modelState == 0) result.m_modelState = ParseHppValue(clientHpp, "CBaseEntity_m_modelState");
+        result.m_ModelName = ParseHppValue(clientHpp, "CModelState_m_ModelName");
         result.m_hPlayerPawn = ParseHppValue(clientHpp, "CCSPlayerController_m_hPlayerPawn");
         result.m_iszPlayerName = ParseHppValue(clientHpp, "CCSPlayerController_m_iszPlayerName");
         result.m_bIsLocalPlayerController = ParseHppValue(clientHpp, "CBasePlayerController_m_bIsLocalPlayerController");

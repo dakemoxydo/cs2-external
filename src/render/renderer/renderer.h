@@ -21,6 +21,7 @@ public:
 
   static ID3D11Device *GetDevice();
   static ID3D11DeviceContext *GetContext();
+  static ID3D11RenderTargetView *GetRenderTarget();
 
 private:
   static bool CreateRenderTarget();

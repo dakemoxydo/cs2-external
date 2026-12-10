@@ -356,6 +356,7 @@ std::unordered_set<uint32_t> s_activeHandleScratch;
 
 GameStateStore GameManager::s_stateStore;
 std::atomic<bool> GameManager::s_readBones{false};
+std::atomic<bool> GameManager::s_readChams{false};
 std::atomic<bool> GameManager::s_readWeapons{false};
 std::atomic<float> GameManager::s_interpolationFactor{0.5f};
 std::atomic<int> GameManager::s_screenWidth{1920};
@@ -989,6 +990,8 @@ void GameManager::RebuildPlayers(const FrameContext &context, int localSlot,
                                  const SDK::OffsetSet &offsets) {
   constexpr float maxDistSq =
       Constants::ESP_MAX_DISTANCE_UNITS * Constants::ESP_MAX_DISTANCE_UNITS;
+  const bool readChams = s_readChams.load(std::memory_order_relaxed);
+  const bool readBones = readChams || s_readBones.load(std::memory_order_relaxed);
   for (uintptr_t controllerPtr : context.controllerPointers) {
     SDK::CPlayerController controller(controllerPtr, &offsets);
     if (!controller.IsValid()) {
@@ -1124,9 +1127,22 @@ void GameManager::RebuildPlayers(const FrameContext &context, int localSlot,
       entity.weapon = pawn.GetWeaponName();
     }
 
-    if (!tooFar && s_readBones.load(std::memory_order_relaxed)) {
+    if (!tooFar && readBones) {
       const uintptr_t gameScene = pawn.GetGameSceneNode();
       if (gameScene > Constants::MIN_VALID_ADDRESS) {
+        if (readChams && offsets.m_modelState > 0 && offsets.m_ModelName > 0) {
+          const uintptr_t modelState = gameScene + offsets.m_modelState;
+          const auto nameAddress = MemoryManager::Read<uintptr_t>(
+              modelState + offsets.m_ModelName);
+          std::array<char, MAX_PATH> name{};
+          if (MemoryManager::ReadRaw(nameAddress, name.data(), name.size())) {
+            const auto end = std::find(name.begin(), name.end(), '\0');
+            if (end != name.end()) {
+              entity.modelName.assign(name.begin(), end);
+            }
+          }
+        }
+
         // Different CS2 builds expose the model state at slightly different
         // levels of the scene-node hierarchy. Try the historical direct
         // offset first, then the current m_modelState + bone-data layout.
@@ -1136,7 +1152,7 @@ void GameManager::RebuildPlayers(const FrameContext &context, int localSlot,
             gameScene + 0x1E0,
             gameScene + offsets.m_modelState + 0x80,
             gameScene + offsets.m_modelState + 0x90};
-        std::array<SDK::BoneTransform, SDK::MAX_GAME_BONES> rawBones{};
+        std::array<SDK::BoneTransform, BONE_COUNT> visibleBones{};
         for (const uintptr_t pointerAddress : bonePointers) {
           if (pointerAddress < Constants::MIN_VALID_ADDRESS ||
               pointerAddress > Constants::MAX_VALID_ADDRESS - sizeof(uintptr_t)) {
@@ -1145,13 +1161,10 @@ void GameManager::RebuildPlayers(const FrameContext &context, int localSlot,
           const uintptr_t boneArray = MemoryManager::Read<uintptr_t>(pointerAddress);
           if (boneArray < Constants::MIN_VALID_ADDRESS ||
               boneArray > Constants::MAX_VALID_ADDRESS -
-                                sizeof(rawBones)) {
+                                sizeof(visibleBones)) {
             continue;
           }
 
-          // Read the ESP-sized prefix first. This avoids rejecting a valid
-          // pose when the final part of a 128-bone buffer crosses a page.
-          std::array<SDK::BoneTransform, BONE_COUNT> visibleBones{};
           if (!MemoryManager::ReadRaw(boneArray, visibleBones.data(),
                                       sizeof(visibleBones))) {
             continue;
@@ -1163,12 +1176,6 @@ void GameManager::RebuildPlayers(const FrameContext &context, int localSlot,
             entity.bonePositions[boneIndex] = visibleBones[boneIndex].position;
           }
 
-          // Chams needs the full transform buffer; failure here must not
-          // disable the ESP skeleton that was already read successfully.
-          if (MemoryManager::ReadRaw(boneArray, rawBones.data(),
-                                     sizeof(rawBones))) {
-            entity.boneTransforms.assign(rawBones.begin(), rawBones.end());
-          }
           break;
         }
       }
@@ -1216,6 +1223,10 @@ void GameManager::PublishFrameState() {
 
 void GameManager::EnableBoneRead(bool enable) {
   s_readBones.store(enable, std::memory_order_relaxed);
+}
+
+void GameManager::EnableChamsRead(bool enable) {
+  s_readChams.store(enable, std::memory_order_relaxed);
 }
 
 void GameManager::EnableWeaponRead(bool enable) {

@@ -21,6 +21,10 @@ Run `build.bat` to configure the project, build Release, run the tests and
 install the executable and assets in `build\Release`. Use
 `build.bat --no-pause` for unattended builds.
 
+For a clean build, keep the agent GLBs and `catalog.json` in
+`assets/player_preview/`. The installer copies them to
+`build/Release/assets/player_preview/` beside the executable.
+
 Open `build\Release\GenesisLauncher.exe` to start or unload the overlay.
 The Debug tab shows the exit status and the latest entries from
 `cs2overlay.log`. Keep `cs2overlay.exe` next to the launcher. It also
@@ -30,16 +34,15 @@ The equivalent CMake commands are:
 
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
-  -DCS2OVERLAY_MUTATE_BINARY=ON -DCS2OVERLAY_BUILD_TESTS=ON
+  -DCS2OVERLAY_MUTATE_BINARY=OFF -DCS2OVERLAY_BUILD_TESTS=ON
 cmake --build build --config Release --parallel 1
 ctest --test-dir build -C Release --output-on-failure --no-tests=error
 cmake --install build --config Release --prefix build/Release
 ```
 
-`build.bat` enables `CS2OVERLAY_MUTATE_BINARY`, which changes the overlay
-executable's bytes after linking. Direct CMake builds default to OFF for
-reproducibility. The launcher identifies existing processes by the executable
-path and tracks its own processes through a Windows Job Object.
+`build.bat` installs the linked executable directly. The launcher identifies
+existing processes by the executable path and tracks its own processes
+through a Windows Job Object.
 Installable artifacts include the executables and models:
 
 ```powershell
@@ -48,8 +51,9 @@ cmake --install build --config Release --prefix dist
 
 ## Runtime assets and offsets
 
-The application expects `assets/models/tm_phoenix.glb` and
-`assets/models/ctm_sas.glb` beside the installed executable. Offset JSON is
+Chams loads skinned agent GLBs from `assets/player_preview/` beside the
+installed executable. It matches the player's model resource to a GLB on
+the same side, with Phoenix for T and SAS for CT as fallbacks. Offset JSON is
 loaded from `cache_offsets/` and refreshed over HTTPS only after parsing and
 validation succeed. A failed refresh keeps the last known-good offsets.
 

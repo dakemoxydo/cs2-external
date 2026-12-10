@@ -11,6 +11,8 @@ for %%I in ("%CMAKE_EXE%") do set "CTEST_EXE=%%~dpIctest.exe"
 if not exist "%CTEST_EXE%" goto :failed
 
 set "SOURCE_DIR=%CD:\=/%"
+set "RELEASE_DIR=%CD%\build\Release"
+set "RELEASE_MODELS=%RELEASE_DIR%\assets\player_preview"
 set "GENERATOR=Visual Studio 17 2022"
 set "FRESH="
 if exist "build\CMakeCache.txt" (
@@ -23,7 +25,7 @@ if exist "build\CMakeCache.txt" (
 
 set "PHASE=Configure Release build"
 echo [BUILD] %PHASE%
-"%CMAKE_EXE%" %FRESH% -S . -B build -G "%GENERATOR%" -A x64 -DCS2OVERLAY_MUTATE_BINARY=ON -DBUILD_TESTING=ON -DCS2OVERLAY_BUILD_TESTS=ON || goto :failed
+"%CMAKE_EXE%" %FRESH% -S . -B build -G "%GENERATOR%" -A x64 -DCS2OVERLAY_MUTATE_BINARY=OFF -DBUILD_TESTING=ON -DCS2OVERLAY_BUILD_TESTS=ON || goto :failed
 
 set "PHASE=Compile Release"
 echo [BUILD] %PHASE%
@@ -37,16 +39,31 @@ echo [BUILD] %PHASE%
 set "PHASE=Copy optional local cache files"
 for %%F in (offsets.json client_dll.json offsets.hpp client_dll.hpp) do (
     if exist "offsets\output\%%F" (
-        if not exist "build\Release\cache_offsets" mkdir "build\Release\cache_offsets"
-        copy /Y "offsets\output\%%F" "build\Release\cache_offsets\%%F" >nul || goto :failed
+        if not exist "%RELEASE_DIR%\cache_offsets" mkdir "%RELEASE_DIR%\cache_offsets"
+        copy /Y "offsets\output\%%F" "%RELEASE_DIR%\cache_offsets\%%F" >nul || goto :failed
     )
 )
 
 set "PHASE=Install Release build"
 echo [BUILD] %PHASE%
-"%CMAKE_EXE%" --install build --config Release --prefix "%CD%\build\Release" || goto :failed
+"%CMAKE_EXE%" --install build --config Release --prefix "%RELEASE_DIR%" || goto :failed
 
-echo [BUILD] Ready: "%CD%\build\Release\GenesisLauncher.exe"
+set "PHASE=Verify installed agent models"
+for %%F in (catalog.json tm_phoenix.glb ctm_sas.glb) do (
+    if not exist "%RELEASE_MODELS%\%%F" (
+        echo [ERROR] Missing "%RELEASE_MODELS%\%%F". Put the model pack in "assets\player_preview". 1>&2
+        goto :failed
+    )
+)
+for %%F in ("assets\player_preview\*.glb") do (
+    if exist "%%~fF" if not exist "%RELEASE_MODELS%\%%~nxF" (
+        echo [ERROR] Missing "%RELEASE_MODELS%\%%~nxF". 1>&2
+        goto :failed
+    )
+)
+
+echo [BUILD] Ready: "%RELEASE_DIR%\GenesisLauncher.exe"
+echo [BUILD] Agent models: "%RELEASE_MODELS%"
 set "BUILD_RESULT=0"
 goto :finish
 

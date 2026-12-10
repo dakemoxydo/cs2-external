@@ -162,4 +162,8 @@ ID3D11DeviceContext *Renderer::GetContext() {
   return pContext.Get();
 }
 
+ID3D11RenderTargetView *Renderer::GetRenderTarget() {
+  return pRenderTargetView.Get();
+}
+
 } // namespace Render

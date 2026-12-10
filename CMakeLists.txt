@@ -65,6 +65,7 @@ set(SOURCES
     src/features/aimbot/aimbot.cpp
     src/features/bomb/bomb.cpp
     src/features/chams/chams.cpp
+    src/features/chams/chams_pose.cpp
     src/features/debug_overlay/debug_overlay.cpp
     src/features/esp/esp.cpp
     src/features/misc/misc.cpp
@@ -138,11 +139,9 @@ if(CS2OVERLAY_MUTATE_BINARY AND EXISTS "${MUTATE_SCRIPT}")
   )
 endif()
 
-# Install the whole models directory so the Chams textures (PNGs) are
-# shipped alongside the GLB meshes.
-install(DIRECTORY "${CMAKE_SOURCE_DIR}/assets/models"
-    DESTINATION assets
-    FILES_MATCHING PATTERN "*.*"
+install(DIRECTORY "${CMAKE_SOURCE_DIR}/assets/player_preview"
+    DESTINATION assets COMPONENT PlayerPreviewAssets OPTIONAL
+    FILES_MATCHING PATTERN "*.glb" PATTERN "catalog.json"
 )
 install(TARGETS cs2overlay GenesisLauncher RUNTIME DESTINATION .)
 add_custom_command(TARGET GenesisLauncher POST_BUILD

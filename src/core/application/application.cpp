@@ -351,7 +351,8 @@ void Application::RenderLoop() {
 
             const bool espEnabled = frameSettings.esp.enabled;
             GameManager::EnableBoneRead((espEnabled && frameSettings.esp.showBones) ||
-                                        frameSettings.aimbot.enabled || frameSettings.chams.enabled);
+                                        frameSettings.aimbot.enabled);
+            GameManager::EnableChamsRead(frameSettings.chams.enabled);
             GameManager::EnableWeaponRead(espEnabled && frameSettings.esp.showWeapon);
 
             if (Render::Menu::IsOpen() || Features::FeatureManager::HasEnabledFeatures()) {

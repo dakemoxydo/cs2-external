@@ -6,6 +6,7 @@
 *.obj
 *.log
 /assets/fonts/CyGroteskGrand-Dark.otf
+/assets/player_preview/
 
 # IDE and AI agent files
 .agents/

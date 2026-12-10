@@ -9,7 +9,6 @@ public:
 
   void Initialize() override;
   bool Warmup();
-  void OnDisable() override;
   void Update(const FeatureFrame &frame) override;
   void Render(const FeatureFrame &frame, Render::DrawList &drawList) override;
   bool CanRenderPreview() const;

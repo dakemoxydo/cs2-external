@@ -25,6 +25,7 @@ int OffsetSet::MissingCount() const {
   CHECK(m_vOldOrigin);
   CHECK(m_pGameSceneNode);
   CHECK(m_modelState);
+  CHECK(m_ModelName);
   CHECK(m_hPlayerPawn);
   CHECK(m_iszPlayerName);
   CHECK(m_pClippingWeapon);

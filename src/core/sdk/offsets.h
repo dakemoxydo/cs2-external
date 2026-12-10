@@ -22,6 +22,7 @@ struct OffsetSet {
   ptrdiff_t m_vOldOrigin = 0;
   ptrdiff_t m_pGameSceneNode = 0;
   ptrdiff_t m_modelState = 0;
+  ptrdiff_t m_ModelName = 0;
   ptrdiff_t m_hPlayerPawn = 0;
   ptrdiff_t m_iszPlayerName = 0;
   ptrdiff_t m_pClippingWeapon = 0;

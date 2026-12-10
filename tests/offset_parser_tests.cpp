@@ -22,6 +22,7 @@ int main() {
         "m_vecViewOffset": 52, "m_entitySpottedState": 64
       } },
       "C_BasePlayerPawn": { "fields": { "m_vOldOrigin": 32 } },
+      "CModelState": { "fields": { "m_ModelName": 168 } },
       "CCSPlayerController": { "fields": {
         "m_hPlayerPawn": 44, "m_iszPlayerName": 48
       } },
@@ -41,6 +42,7 @@ int main() {
   assert(parsed.dwEntityList == 4096);
   assert(parsed.m_iHealth == 24);
   assert(parsed.m_vOldOrigin == 32);
+  assert(parsed.m_ModelName == 168);
   assert(parsed.m_bIsLocalPlayerController == 60);
   assert(parsed.m_entitySpottedState == 64);
   assert(parsed.m_bSpottedByMask == 12);
@@ -50,7 +52,13 @@ int main() {
   coreOnlyFiles.clientJson = R"({"client.dll":{"classes":{}}})";
   const SDK::OffsetSet coreOnly = parser.Parse(coreOnlyFiles);
   assert(coreOnly.HasRequired());
+  assert(coreOnly.m_ModelName == 0);
   assert(coreOnly.MissingCount() > 0);
+
+  SDK::OffsetFileLoader::FileResult headerFiles;
+  headerFiles.offsetsHpp = "#define client_dwEntityList 0x1000\n";
+  headerFiles.clientHpp = "#define CModelState_m_ModelName 0xA8\n";
+  assert(parser.Parse(headerFiles).m_ModelName == 0xA8);
 
   SDK::OffsetFileLoader::FileResult invalidFiles;
   invalidFiles.offsetsJson = "{}";

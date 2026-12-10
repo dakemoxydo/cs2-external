@@ -40,8 +40,7 @@ inline constexpr int s_boneConnections[16][2] = {
 };
 
 namespace SDK {
-// Source 2 bone array entry: world position, scale and orientation quaternion.
-// It is read only by the memory thread and then published in GameSnapshot.
+// Source 2 bone array entry. GameSnapshot publishes the world positions.
 struct BoneTransform {
   Vector3 position{};
   float scale = 1.0f;
@@ -53,8 +52,6 @@ struct BoneTransform {
 
 static_assert(sizeof(BoneTransform) == 0x20,
               "BoneTransform must match the Source 2 bone array stride");
-
-inline constexpr size_t MAX_GAME_BONES = 128;
 
 struct Entity {
   uintptr_t address = 0;
@@ -69,12 +66,10 @@ struct Entity {
   float interpolationFactor = 0.5f;   // 0.0-1.0, how much to interpolate
   std::string name;
   std::string weapon;
+  std::string modelName;
   uint32_t pawnHandle = 0; // Cached pawn handle for triggerbot/feature lookups
   // Bone positions (world space), indexed by BoneIndex enum
   std::vector<Vector3> bonePositions; // size 30 when valid
-  // Full transforms used by skinned renderers such as Chams.
-  std::vector<BoneTransform> boneTransforms;
-
   // Read-only visibility signal from EntitySpottedState_t::m_bSpottedByMask.
   bool isSpotted = false;
 

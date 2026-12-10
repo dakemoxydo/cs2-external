@@ -23,10 +23,10 @@ cs2overlay/
 |-- .gitignore
 |-- .gitmodules
 |-- assets/
-|   `-- models/
+|   `-- player_preview/
 |       |-- tm_phoenix.glb
 |       |-- ctm_sas.glb
-|       `-- supporting textures...
+|       `-- agent variants...
 |-- build/
 |   `-- Release/
 |       |-- cs2overlay.exe
@@ -471,19 +471,22 @@ Current behavior:
 ### `Chams`
 
 Responsibilities:
-- load skinned GLB meshes from `assets/models`
+- load and cache skinned GLB meshes from `assets/player_preview` by side and model name
 - upload meshes to DX11
-- read game bone positions
+- use the model resource name and body bone positions published in each player snapshot
 - build skinning matrices
+- depth-test the agent meshes against each other in the overlay
 - queue and flush custom mesh draws
 
-Current assets:
-- `assets/models/tm_phoenix.glb`
-- `assets/models/ctm_sas.glb`
-
-Important constraint:
-- current runtime uses bind-pose orientation from GLB and live in-game translation from the game
-- if mesh deformation still looks wrong, the next likely source is `gltf_to_game_bone_map`
+The side defaults are `tm_phoenix.glb` (T) and `ctm_sas.glb` (CT).
+GLB joints bind to the tracked body bones by name. Joints without a
+tracked counterpart inherit their closest tracked ancestor's transform.
+The posed body uses rigid transforms derived from the tracked positions.
+Chams checks the shared Animgraph 2 world-model rig, the GLB joint order
+and the legacy pose order against the torso and limb chains.
+An implausible limb sample and its descendants
+inherit the last usable parent transform.
+When the skeleton is unavailable, the model uses its bind pose at the player origin.
 
 Critical rules:
 - do not assume arbitrary game bone memory layouts without verifying against the project’s current `BoneData` usage
@@ -581,7 +584,7 @@ build/Release/cs2overlay.exe
 Runtime `Chams` assets are loaded from:
 
 ```text
-assets/models/
+assets/player_preview/
 ```
 
 If mesh filenames or asset folder structure change, update:
@@ -598,14 +601,14 @@ Responsibilities:
 - build the Release configuration
 - run the Release tests through CTest
 - copy local offset cache files into the runtime cache directory
-- install the executable and asset directory into the Release prefix
+- install the executable and agent assets into the Release prefix
+- verify the catalog, side defaults and source GLBs are present after installation
 
 ## 10. Current Constraints
 
 - runtime integration still requires a real CS2 session; automated tests cover parsers and pure state logic
 - the optional binary mutation step is disabled by default because it breaks reproducible builds
 - offset files are still external inputs
-- `Chams` currently use GLB bind-pose orientation plus live game translation, not a verified full Source 2 bone rotation pipeline
 - final visual correctness of `Chams` depends on mesh export quality and bone mapping quality
 
 These are reasons to centralize and document behavior carefully, not reasons to duplicate logic.

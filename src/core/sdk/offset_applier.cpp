@@ -32,6 +32,7 @@ void OffsetApplier::LogStatus(const OffsetSet& parsed) const {
     log("m_vOldOrigin", parsed.m_vOldOrigin);
     log("m_pGameSceneNode", parsed.m_pGameSceneNode);
     log("m_modelState", parsed.m_modelState);
+    log("m_ModelName", parsed.m_ModelName);
     log("m_hPlayerPawn", parsed.m_hPlayerPawn);
     log("m_iszPlayerName", parsed.m_iszPlayerName);
     log("m_pClippingWeapon", parsed.m_pClippingWeapon);
