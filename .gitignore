@@ -7,6 +7,8 @@
 *.log
 /assets/fonts/CyGroteskGrand-Dark.otf
 /assets/player_preview/
+/assets/maps/
+/tools/
 
 # IDE and AI agent files
 .agents/

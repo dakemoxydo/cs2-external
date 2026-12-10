@@ -18,6 +18,7 @@ int OffsetSet::MissingCount() const {
   CHECK(dwViewMatrix);
   CHECK(dwPlantedC4);
   CHECK(dwGlobalVars);
+  CHECK(dwGameTypes);
   CHECK(m_fFlags);
   CHECK(m_vecVelocity);
   CHECK(m_iHealth);

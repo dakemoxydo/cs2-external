@@ -93,7 +93,16 @@ static void ClampSettings(GlobalSettings &settings) {
   finite(settings.radar.mapCalibration, 0.0001f, 100.0f);
   finite(settings.radar.bgAlpha, 0.0f, 1.0f);
   settings.radar.stretchType = std::clamp(settings.radar.stretchType, 0, 2);
-  settings.chams.materialType = std::clamp(settings.chams.materialType, 0, 2);
+  const auto clampChoice = [](int &value, const auto &choices) {
+    value = std::clamp(value, 0, static_cast<int>(std::size(choices)) - 1);
+  };
+  clampChoice(settings.chams.materialType, Features::kChamsMaterials);
+  clampChoice(settings.chams.palette, Features::kChamsPalettes);
+  clampChoice(settings.chams.glow, Features::kChamsGlowModes);
+  clampChoice(settings.chams.gradientDirection, Features::kChamsGradientDirections);
+  clampChoice(settings.chams.deathEffect, Features::kChamsDeathModes);
+  settings.chams.particleCount = std::clamp(settings.chams.particleCount,
+      Features::kChamsMinParticles, Features::kChamsMaxParticles);
   settings.esp.boxStyle = static_cast<Features::BoxStyle>(
       std::clamp(static_cast<int>(settings.esp.boxStyle), 0, 2));
   settings.esp.healthBarStyle = static_cast<Features::HealthBarStyle>(
@@ -114,6 +123,17 @@ static void ClampSettings(GlobalSettings &settings) {
   finite(settings.soundEsp.landMaxRadius, 1.0f, 4096.0f);
   finite(settings.chams.alpha, 0.1f, 1.0f);
   finite(settings.chams.wireAmount, 0.0f, 1.0f);
+  finite(settings.chams.mapOcclusionBias, 0.0f, 16.0f);
+  finite(settings.chams.animationSpeed, 0.2f, 3.0f);
+  finite(settings.chams.materialStrength, 0.0f, 1.0f);
+  finite(settings.chams.paletteStrength, 0.0f, 1.0f);
+  finite(settings.chams.glowStrength, 0.15f, 1.5f);
+  finite(settings.chams.glowRadius, 0.02f, 0.40f);
+  finite(settings.chams.glowRim, 0.0f, 1.5f);
+  finite(settings.chams.outlineWidth, 1.0f, 10.0f);
+  finite(settings.chams.deathDuration, 0.6f, 2.5f);
+  finite(settings.chams.particleSize, 0.45f, 2.0f);
+  finite(settings.chams.particleSpread, 0.35f, 2.0f);
   color(settings.misc.crosshairColor);
   color(settings.esp.boxColor); color(settings.esp.teamColor); color(settings.esp.nameColor);
   color(settings.esp.weaponColor); color(settings.esp.distColor); color(settings.esp.snapLineColor);
@@ -121,6 +141,8 @@ static void ClampSettings(GlobalSettings &settings) {
   color(settings.esp.bulletTracerColor); color(settings.esp.bulletTracerImpactColor); color(settings.esp.hitmarkerColor);
   color(settings.chams.fillColor); color(settings.chams.hiddenColor); color(settings.chams.fillColorTeam);
   color(settings.chams.hiddenColorTeam); color(settings.chams.wireColor);
+  color(settings.chams.gradientColor);
+  color(settings.chams.outlineColor);
   color(settings.radar.visibleColor); color(settings.radar.hiddenColor); color(settings.radar.enemyColor);
   color(settings.radar.teamColor); color(settings.soundEsp.footstepColor); color(settings.soundEsp.jumpColor);
   color(settings.soundEsp.landColor);
@@ -300,14 +322,35 @@ static std::vector<ConfigEntry> BuildRegistry(GlobalSettings &settings) {
       {"chams_showTeammates", ConfigEntry::BOOL, &C.showTeammates},
       {"chams_wireframe", ConfigEntry::BOOL, &C.wireframe},
       {"chams_visibleCheck", ConfigEntry::BOOL, &C.visibleCheck},
+      {"chams_mapOcclusion", ConfigEntry::BOOL, &C.mapOcclusion},
+      {"chams_mapOcclusionBias", ConfigEntry::FLOAT, &C.mapOcclusionBias},
+      {"chams_outline", ConfigEntry::BOOL, &C.outline},
+      {"chams_reverseGradient", ConfigEntry::BOOL, &C.reverseGradient},
       {"chams_materialType", ConfigEntry::INT, &C.materialType},
+      {"chams_palette", ConfigEntry::INT, &C.palette},
+      {"chams_glow", ConfigEntry::INT, &C.glow},
+      {"chams_gradientDirection", ConfigEntry::INT, &C.gradientDirection},
+      {"chams_deathEffect", ConfigEntry::INT, &C.deathEffect},
+      {"chams_particleCount", ConfigEntry::INT, &C.particleCount},
       {"chams_alpha", ConfigEntry::FLOAT, &C.alpha},
       {"chams_wireAmount", ConfigEntry::FLOAT, &C.wireAmount},
+      {"chams_animationSpeed", ConfigEntry::FLOAT, &C.animationSpeed},
+      {"chams_materialStrength", ConfigEntry::FLOAT, &C.materialStrength},
+      {"chams_paletteStrength", ConfigEntry::FLOAT, &C.paletteStrength},
+      {"chams_glowStrength", ConfigEntry::FLOAT, &C.glowStrength},
+      {"chams_glowRadius", ConfigEntry::FLOAT, &C.glowRadius},
+      {"chams_glowRim", ConfigEntry::FLOAT, &C.glowRim},
+      {"chams_outlineWidth", ConfigEntry::FLOAT, &C.outlineWidth},
+      {"chams_deathDuration", ConfigEntry::FLOAT, &C.deathDuration},
+      {"chams_particleSize", ConfigEntry::FLOAT, &C.particleSize},
+      {"chams_particleSpread", ConfigEntry::FLOAT, &C.particleSpread},
       {"chams_fillColor", ConfigEntry::COLOR, C.fillColor},
       {"chams_hiddenColor", ConfigEntry::COLOR, C.hiddenColor},
       {"chams_fillColorTeam", ConfigEntry::COLOR, C.fillColorTeam},
       {"chams_hiddenColorTeam", ConfigEntry::COLOR, C.hiddenColorTeam},
       {"chams_wireColor", ConfigEntry::COLOR, C.wireColor},
+      {"chams_gradientColor", ConfigEntry::COLOR, C.gradientColor},
+      {"chams_outlineColor", ConfigEntry::COLOR, C.outlineColor},
       // Performance
       {"perf_vsyncEnabled", ConfigEntry::BOOL, &P.vsyncEnabled},
       {"perf_fpsLimit", ConfigEntry::INT, &P.fpsLimit},
@@ -395,6 +438,9 @@ bool ConfigManager::Load(const std::string &name) {
   GlobalSettings candidate = CopySettings();
   try {
     json j = json::parse(f);
+    if (!j.contains("chams_glowRadius") && j.contains("chams_glowWidth")) {
+      candidate.chams.glowRadius = j.at("chams_glowWidth").get<float>() * 0.01f;
+    }
     if (j.contains("schema_version")) {
       if (!j["schema_version"].is_number_integer()) {
         LastError = "Invalid config schema_version";

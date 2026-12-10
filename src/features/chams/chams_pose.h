@@ -28,6 +28,20 @@ struct BodyBone {
   int aimChild;
 };
 
+struct SkinJoint {
+  BoneMatrix3x4 inverseBind;
+  SDK::Vector3 bindOrigin;
+  int parent = -1;
+  int bodyAnchor = -1;
+  int worldIndex = -1;
+};
+inline constexpr size_t kMaxSkinJoints = 128;
+
+struct HeadBounds {
+  SDK::Vector3 center{1.5f, 1.5f, 0.0f};
+  SDK::Vector3 halfSize{5.6f, 4.7f, 4.1f};
+};
+
 // Parents precede children so a missing sample can use the posed parent.
 inline constexpr BodyBone kBodyBones[] = {
     {"pelvis", BONE_PELVIS, -1, -1},
@@ -53,7 +67,26 @@ using BindPositions = std::array<SDK::Vector3, BONE_COUNT>;
 using SkinMatrices = std::array<BoneMatrix3x4, BONE_COUNT>;
 
 using ModelBoneOrder = std::array<int, BONE_COUNT>;
+using SkeletonJoints = std::array<std::optional<SDK::Vector3>, BONE_COUNT>;
 
+struct VisualSkeleton {
+  SkeletonJoints joints;
+  std::optional<BoneMatrix3x4> head;
+  std::array<std::optional<SDK::Vector3>, 2> toes;
+};
+
+int WorldModelBoneIndex(std::string_view name);
+SkeletonJoints ResolveSkeleton(std::span<const SDK::Vector3> positions,
+                               const SDK::Vector3 &playerOrigin);
+VisualSkeleton ResolveVisualSkeleton(std::span<const SDK::Vector3> positions,
+                                     std::span<const SDK::BoneTransform> transforms,
+                                     const SDK::Vector3 &playerOrigin);
+bool BuildAgentSkinMatrices(const BindPositions &bind, const ModelBoneOrder &modelOrder,
+                            std::span<const SkinJoint> rig,
+                            std::span<const SDK::Vector3> positions,
+                            std::span<const SDK::BoneTransform> transforms,
+                            const SDK::Vector3 &playerOrigin,
+                            std::span<BoneMatrix3x4> skin);
 std::optional<SkinMatrices>
 BuildSkinMatrices(const BindPositions &bind,
                   std::span<const SDK::Vector3> positions,

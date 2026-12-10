@@ -86,6 +86,38 @@ bool WaitForLiveLog(Launcher::Session &session) {
     return false;
 }
 
+bool WaitForPhase(Launcher::Session &session, Genesis::OverlayPhase phase, Launcher::StatusTone tone) {
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (session.Running() && std::chrono::steady_clock::now() < deadline) {
+        session.Poll();
+        if (session.Phase() == phase && session.Tone() == tone) return session.Running();
+        std::this_thread::sleep_for(10ms);
+    }
+    return false;
+}
+
+bool TestStatus(const std::filesystem::path &program) {
+    using Genesis::OverlayPhase;
+    using Launcher::StatusTone;
+    Launcher::Session session;
+    SetEnvironmentVariableW(L"GENESIS_TEST_PHASES", L"1");
+    const bool started = session.Start(program);
+    SetEnvironmentVariableW(L"GENESIS_TEST_PHASES", nullptr);
+    if (!started || session.Tone() != StatusTone::Pending || !session.StatusDetail().empty() ||
+        !WaitForPhase(session, OverlayPhase::WaitingForWindow, StatusTone::Pending)) return false;
+
+    const auto stepName = MappingName(session.Pid()) + L".Phase";
+    const Handle step(OpenEventW(EVENT_MODIFY_STATE, FALSE, stepName.c_str()));
+    if (!step || !SetEvent(step.get()) || !WaitForPhase(session, OverlayPhase::Ready, StatusTone::Ready) ||
+        !SetEvent(step.get()) || !WaitForPhase(session, OverlayPhase::WaitingForWindow, StatusTone::Pending) ||
+        !SetEvent(step.get()) || !WaitForPhase(session, OverlayPhase::GraphicsError, StatusTone::Error)) {
+        return false;
+    }
+    return SetEvent(step.get()) && WaitUntilUnloaded(session, 4s) &&
+           session.Phase() == OverlayPhase::GraphicsFailed && session.Tone() == StatusTone::Error &&
+           session.StatusDetail().find("17") != std::string::npos;
+}
+
 bool TestOwnerExit(const std::filesystem::path &program, const std::filesystem::path &overlayProgram) {
     PROCESS_INFORMATION process{};
     const auto args = L"--test-owner \"" + overlayProgram.wstring() + L"\"";
@@ -146,6 +178,25 @@ int main(int argc, char **argv) {
         Handle descendant(process.hProcess);
         auto mapping = PublishPid(process.dwProcessId);
         if (!mapping) return 7;
+        const auto token = std::string_view(argv[2]);
+        Genesis::OverlayPhaseChannel phase;
+        if (phase.Open(std::wstring(token.begin(), token.end())) != ERROR_SUCCESS) return 8;
+        if (GetEnvironmentVariableW(L"GENESIS_TEST_PHASES", nullptr, 0)) {
+            using Genesis::OverlayPhase;
+            const auto stepName = MappingName(GetCurrentProcessId()) + L".Phase";
+            const Handle step(CreateEventW(nullptr, FALSE, FALSE, stepName.c_str()));
+            if (!step) return 9;
+            const HANDLE handles[]{event.get(), step.get()};
+            phase.Publish(OverlayPhase::WaitingForWindow);
+            for (const auto next : {OverlayPhase::Ready, OverlayPhase::WaitingForWindow,
+                                    OverlayPhase::GraphicsError, OverlayPhase::GraphicsFailed}) {
+                const DWORD wait = WaitForMultipleObjects(2, handles, FALSE, 5000);
+                if (wait == WAIT_OBJECT_0) return 0;
+                if (wait != WAIT_OBJECT_0 + 1) return 10;
+                phase.Publish(next);
+            }
+            return 17;
+        }
         std::printf("stdout pid=%lu\n", GetCurrentProcessId());
         std::fflush(stdout);
         std::fputs("stderr ready\n", stderr);
@@ -209,8 +260,14 @@ int main(int argc, char **argv) {
     session.Stop();
     if (!WaitUntilUnloaded(session, 4s)) return 1;
 
+    if (!TestStatus(overlayProgram)) {
+        std::puts("Overlay readiness or graphics error was not reported by its session");
+        return 1;
+    }
+
     for (int cycle = 0; cycle < 2; ++cycle) {
         if (!session.Start(overlayProgram) || session.Pid() == 0 || !session.Log().empty() ||
+            session.Phase() != Genesis::OverlayPhase::Starting ||
             session.Start(overlayProgram)) {
             std::puts("Start failed or launched a duplicate");
             return 1;

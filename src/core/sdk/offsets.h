@@ -13,6 +13,7 @@ struct OffsetSet {
   ptrdiff_t dwViewMatrix = 0;
   ptrdiff_t dwPlantedC4 = 0;
   ptrdiff_t dwGlobalVars = 0;
+  ptrdiff_t dwGameTypes = 0;
 
   // -- Member offsets (client_dll.json) --
   ptrdiff_t m_fFlags = 0;

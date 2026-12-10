@@ -1,5 +1,6 @@
 #include "core/constants.h"
 #include "game_manager.h"
+#include "player_death_tracker.h"
 #include "visibility_manager.h"
 #include "../memory/memory_manager.h"
 #include "../process/module.h"
@@ -7,6 +8,7 @@
 #include "../sdk/entity_classes.h"
 #include "../sdk/offsets.h"
 #include "config/settings.h"
+#include "features/chams/chams_pose.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -16,6 +18,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -55,6 +58,7 @@ using TelemetryClock = std::chrono::steady_clock;
 uintptr_t s_pawnListCache[LIST_CHUNKS] = {};
 std::unordered_map<uint32_t, std::string> s_nameCache;
 std::unordered_map<uintptr_t, SDK::Vector3> s_prevPositions;
+PlayerDeathTracker s_playerDeaths;
 TelemetryClock::time_point s_telemetryStart = TelemetryClock::now();
 
 struct PendingShot {
@@ -198,7 +202,7 @@ float DistanceSquared(const SDK::Vector3 &a, const SDK::Vector3 &b) {
   return dx * dx + dy * dy + dz * dz;
 }
 
-bool IsPlausibleBonePose(const std::array<SDK::BoneTransform, BONE_COUNT> &bones,
+bool IsPlausibleBonePose(std::span<const SDK::BoneTransform> bones,
                          const SDK::Vector3 &origin) {
   constexpr std::array<int, 8> kRequiredBones = {
       BONE_PELVIS, BONE_SPINE_2, BONE_SPINE_1, BONE_NECK,
@@ -222,6 +226,71 @@ bool IsPlausibleBonePose(const std::array<SDK::BoneTransform, BONE_COUNT> &bones
       bones[BONE_HEAD].position.z - bones[BONE_PELVIS].position.z);
   return validCount == static_cast<int>(kRequiredBones.size()) &&
          verticalSpan >= 16.0f && verticalSpan <= 128.0f;
+}
+
+std::string ReadModelName(uintptr_t nameAddress) {
+  if (nameAddress < Constants::MIN_VALID_ADDRESS || nameAddress > Constants::MAX_VALID_ADDRESS) {
+    return {};
+  }
+  static const uintptr_t pageSize = [] {
+    SYSTEM_INFO system{};
+    GetSystemInfo(&system);
+    return system.dwPageSize;
+  }();
+  std::array<char, MAX_PATH> buffer{};
+  size_t offset = 0;
+  while (offset < buffer.size()) {
+    const auto address = nameAddress + offset;
+    const auto chunk = std::min(buffer.size() - offset, pageSize - address % pageSize);
+    auto *first = buffer.data() + offset;
+    if (!MemoryManager::ReadRaw(address, first, chunk)) return {};
+    if (const auto *end = std::find(first, first + chunk, '\0'); end != first + chunk) {
+      return {buffer.data(), static_cast<size_t>(end - buffer.data())};
+    }
+    offset += chunk;
+  }
+  return {};
+}
+
+uintptr_t s_matchmakingBase = 0;
+std::string s_currentMapName;
+
+std::string SanitizeMapName(std::string_view raw) {
+  if (const size_t separator = raw.find_last_of("/\\");
+      separator != std::string_view::npos) {
+    raw.remove_prefix(separator + 1);
+  }
+  std::string name;
+  name.reserve(raw.size());
+  for (const char ch : raw) {
+    const char lower =
+        ch >= 'A' && ch <= 'Z' ? static_cast<char>(ch - 'A' + 'a') : ch;
+    if (!(lower >= 'a' && lower <= 'z') && !(lower >= '0' && lower <= '9') &&
+        lower != '_' && lower != '-') {
+      return {};
+    }
+    name.push_back(lower);
+  }
+  if (name.size() > 64) name.resize(64);
+  return name;
+}
+
+std::string ReadGameMapName(const SDK::OffsetSet &offsets) {
+  if (offsets.dwGameTypes == 0) return {};
+  if (!s_matchmakingBase) {
+    s_matchmakingBase = Module::GetBaseAddress(L"matchmaking.dll");
+  }
+  if (!s_matchmakingBase) return {};
+  const uintptr_t gameTypes =
+      s_matchmakingBase + static_cast<uintptr_t>(offsets.dwGameTypes);
+  const uintptr_t nameAddress =
+      MemoryManager::Read<uintptr_t>(gameTypes + 0x120);
+  if (nameAddress < Constants::MIN_VALID_ADDRESS ||
+      nameAddress > Constants::MAX_VALID_ADDRESS - 4) {
+    return {};
+  }
+  // The CUtlString stores its refcount immediately before the character data.
+  return SanitizeMapName(ReadModelName(nameAddress + 4));
 }
 
 float PointToSegmentDistanceSquared(const SDK::Vector3 &point,
@@ -356,6 +425,7 @@ std::unordered_set<uint32_t> s_activeHandleScratch;
 
 GameStateStore GameManager::s_stateStore;
 std::atomic<bool> GameManager::s_readBones{false};
+std::atomic<bool> GameManager::s_readSkeleton{false};
 std::atomic<bool> GameManager::s_readChams{false};
 std::atomic<bool> GameManager::s_readWeapons{false};
 std::atomic<float> GameManager::s_interpolationFactor{0.5f};
@@ -407,6 +477,17 @@ void GameManager::Update() {
   if (!offsets.HasRequired()) {
     ClearFrameState(false);
     return;
+  }
+
+  {
+    // The game types object is stable between maps; refresh the name a few
+    // times per second so map transitions and workshop maps are picked up.
+    static auto nextMapNameRead = std::chrono::steady_clock::time_point{};
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= nextMapNameRead) {
+      nextMapNameRead = now + std::chrono::milliseconds(250);
+      s_currentMapName = ReadGameMapName(offsets);
+    }
   }
 
   frameTimeSeconds = GetFrameTimeSeconds();
@@ -470,6 +551,7 @@ void GameManager::Update() {
 void GameManager::ClearFrameState(bool clearClientBase) {
   viewMatrix = {};
   players.clear();
+  s_playerDeaths = {};
   ResetLocalState();
   entityList = 0;
   bombInfo = {};
@@ -481,6 +563,8 @@ void GameManager::ClearFrameState(bool clearClientBase) {
 
   if (clearClientBase) {
     clientBase = 0;
+    s_matchmakingBase = 0;
+    s_currentMapName.clear();
     s_invalidSlotCache.clear();
     InvalidateCachedEntityData();
     VisibilityManager::ResetProcessState();
@@ -991,7 +1075,10 @@ void GameManager::RebuildPlayers(const FrameContext &context, int localSlot,
   constexpr float maxDistSq =
       Constants::ESP_MAX_DISTANCE_UNITS * Constants::ESP_MAX_DISTANCE_UNITS;
   const bool readChams = s_readChams.load(std::memory_order_relaxed);
-  const bool readBones = readChams || s_readBones.load(std::memory_order_relaxed);
+  const bool readVisualPose = readChams || s_readSkeleton.load(std::memory_order_relaxed);
+  const bool readBones = readVisualPose || s_readBones.load(std::memory_order_relaxed);
+  const auto frameTime = TelemetryClock::now();
+  s_playerDeaths.BeginFrame(frameTime, readChams ? localTeam : 0);
   for (uintptr_t controllerPtr : context.controllerPointers) {
     SDK::CPlayerController controller(controllerPtr, &offsets);
     if (!controller.IsValid()) {
@@ -1025,8 +1112,14 @@ void GameManager::RebuildPlayers(const FrameContext &context, int localSlot,
       continue;
     }
 
-    const int health = pawn.GetHealth();
+    const auto healthRead = MemoryManager::ReadOptional<int>(
+        pawn.GetAddress() + offsets.m_iHealth);
+    if (!healthRead) continue;
+    const int health = *healthRead;
     if (health <= 0 || health > 100) {
+      if (readChams && health <= 0) {
+        s_playerDeaths.MarkDead(pawnHandle, pawn.GetAddress(), frameTime);
+      }
       s_invalidSlotCache[slot] = INVALID_SLOT_SKIP_FRAMES;
       continue;
     }
@@ -1130,17 +1223,11 @@ void GameManager::RebuildPlayers(const FrameContext &context, int localSlot,
     if (!tooFar && readBones) {
       const uintptr_t gameScene = pawn.GetGameSceneNode();
       if (gameScene > Constants::MIN_VALID_ADDRESS) {
-        if (readChams && offsets.m_modelState > 0 && offsets.m_ModelName > 0) {
+        if (readVisualPose && offsets.m_modelState > 0 && offsets.m_ModelName > 0) {
           const uintptr_t modelState = gameScene + offsets.m_modelState;
           const auto nameAddress = MemoryManager::Read<uintptr_t>(
               modelState + offsets.m_ModelName);
-          std::array<char, MAX_PATH> name{};
-          if (MemoryManager::ReadRaw(nameAddress, name.data(), name.size())) {
-            const auto end = std::find(name.begin(), name.end(), '\0');
-            if (end != name.end()) {
-              entity.modelName.assign(name.begin(), end);
-            }
-          }
+          entity.modelName = ReadModelName(nameAddress);
         }
 
         // Different CS2 builds expose the model state at slightly different
@@ -1152,7 +1239,7 @@ void GameManager::RebuildPlayers(const FrameContext &context, int localSlot,
             gameScene + 0x1E0,
             gameScene + offsets.m_modelState + 0x80,
             gameScene + offsets.m_modelState + 0x90};
-        std::array<SDK::BoneTransform, BONE_COUNT> visibleBones{};
+        std::array<SDK::BoneTransform, SDK::kWorldModelPoseSize> visibleBones{};
         for (const uintptr_t pointerAddress : bonePointers) {
           if (pointerAddress < Constants::MIN_VALID_ADDRESS ||
               pointerAddress > Constants::MAX_VALID_ADDRESS - sizeof(uintptr_t)) {
@@ -1161,21 +1248,30 @@ void GameManager::RebuildPlayers(const FrameContext &context, int localSlot,
           const uintptr_t boneArray = MemoryManager::Read<uintptr_t>(pointerAddress);
           if (boneArray < Constants::MIN_VALID_ADDRESS ||
               boneArray > Constants::MAX_VALID_ADDRESS -
-                                sizeof(visibleBones)) {
+                                BONE_COUNT * sizeof(SDK::BoneTransform)) {
             continue;
           }
 
-          if (!MemoryManager::ReadRaw(boneArray, visibleBones.data(),
-                                      sizeof(visibleBones))) {
+          size_t boneCount = BONE_COUNT;
+          if (readVisualPose && MemoryManager::ReadRaw(boneArray, visibleBones.data(),
+                                                       sizeof(visibleBones))) {
+            boneCount = visibleBones.size();
+          } else if (!MemoryManager::ReadRaw(boneArray, visibleBones.data(),
+                                              boneCount * sizeof(SDK::BoneTransform))) {
             continue;
           }
-          if (!IsPlausibleBonePose(visibleBones, entity.position)) continue;
-
-          entity.bonePositions.resize(BONE_COUNT);
-          for (int boneIndex = 0; boneIndex < BONE_COUNT; ++boneIndex) {
-            entity.bonePositions[boneIndex] = visibleBones[boneIndex].position;
+          std::array<SDK::Vector3, BONE_COUNT> positions;
+          std::transform(visibleBones.begin(), visibleBones.begin() + BONE_COUNT, positions.begin(),
+                         [](const auto &bone) { return bone.position; });
+          if (!IsPlausibleBonePose(visibleBones, entity.position)) {
+            const auto pose = Features::ChamsPose::ResolveSkeleton(positions, entity.position);
+            if (!pose[BONE_PELVIS] || !pose[BONE_NECK]) continue;
           }
 
+          entity.bonePositions.assign(positions.begin(), positions.end());
+          if (readVisualPose) {
+            entity.boneTransforms.assign(visibleBones.begin(), visibleBones.begin() + boneCount);
+          }
           break;
         }
       }
@@ -1184,6 +1280,7 @@ void GameManager::RebuildPlayers(const FrameContext &context, int localSlot,
     entity.isSpotted = fallbackSpotted;
 
     entity.onScreen = IsOnScreen(position);
+    if (readChams) s_playerDeaths.MarkAlive(entity, frameTime);
     players.emplace_back(std::move(entity));
   }
 }
@@ -1208,6 +1305,7 @@ void GameManager::PublishFrameState() {
   snapshot.localCrosshairHandle = localCrosshairHandle;
   snapshot.localPawn = localPawn;
   snapshot.bombInfo = bombInfo;
+  snapshot.mapName = s_currentMapName;
   snapshot.localWeaponName = localWeaponName;
   snapshot.localWeaponRange = localWeaponRange;
   snapshot.localBulletImpacts = localBulletImpacts;
@@ -1218,11 +1316,16 @@ void GameManager::PublishFrameState() {
   snapshot.bulletTraceEvents = std::move(bulletTraceEvents);
   snapshot.hitEvents = std::move(hitEvents);
   snapshot.movementAudioEvents = std::move(movementAudioEvents);
+  snapshot.playerDeaths = s_playerDeaths.Recent();
   s_stateStore.Publish(std::move(snapshot));
 }
 
 void GameManager::EnableBoneRead(bool enable) {
   s_readBones.store(enable, std::memory_order_relaxed);
+}
+
+void GameManager::EnableSkeletonRead(bool enable) {
+  s_readSkeleton.store(enable, std::memory_order_relaxed);
 }
 
 void GameManager::EnableChamsRead(bool enable) {

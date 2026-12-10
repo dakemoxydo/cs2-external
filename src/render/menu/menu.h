@@ -6,6 +6,8 @@ class Menu {
 public:
   static void Render();
   static bool IsOpen();
+  static bool NeedsRender();
+  static bool ConsumeCloseRequest();
   static bool ShouldClose();
   static void Toggle();
 

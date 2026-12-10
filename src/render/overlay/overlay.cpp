@@ -132,16 +132,16 @@ bool Overlay::FindCS2Window() {
     return false;
 }
 
-bool Overlay::Create() {
+Overlay::CreateResult Overlay::Create() {
     if (hwnd) {
-        return true;
+        return CreateResult::Created;
     }
 
     static const bool dpiConfigured =
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     (void)dpiConfigured;
-    if (!FindCS2Window()) {
-        return false;
+    if (!FindCS2Window() || !IsWindowVisible(hwndCS2) || IsIconic(hwndCS2)) {
+        return CreateResult::WaitingForWindow;
     }
 
     WNDCLASSEXA wc = {
@@ -159,7 +159,7 @@ bool Overlay::Create() {
         nullptr};
     if (!RegisterClassExA(&wc)) {
         if (GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
-            return false;
+            return CreateResult::Failed;
         }
         // Class already existed (registered by another instance/module) - we do not own it.
         s_classRegistered = false;
@@ -172,7 +172,7 @@ bool Overlay::Create() {
     if (!GetClientRect(hwndCS2, &clientRect) || !ClientToScreen(hwndCS2, &origin) ||
         clientRect.right <= clientRect.left || clientRect.bottom <= clientRect.top) {
         Destroy();
-        return false;
+        return CreateResult::WaitingForWindow;
     }
     const int overlayX = origin.x;
     const int overlayY = origin.y;
@@ -189,15 +189,11 @@ bool Overlay::Create() {
             UnregisterClassA(wc.lpszClassName, wc.hInstance);
             s_classRegistered = false;
         }
-        return false;
+        return CreateResult::Failed;
     }
 
-    // Transparency: make pure black (the cleared backbuffer / empty areas)
-    // transparent via a COLORKEY while keeping the window layered, so DWM
-    // still composites the D3D swap-chain content. A constant LWA_ALPHA
-    // of 255 would force the whole window fully opaque (solid black box),
-    // and removing the layered attribute entirely would stop DWM from
-    // compositing the D3D backbuffer at all (empty/blank overlay).
+    // Keep the legacy presentation path transparent until the renderer
+    // negotiates per-pixel composition.
     SetLayeredWindowAttributes(hwnd, RGB(0, 0, 0), 0, LWA_COLORKEY);
 
     MARGINS margins = {-1};
@@ -217,7 +213,7 @@ bool Overlay::Create() {
              overlayX, overlayY, overlayW, overlayH);
     std::cout << msg;
 
-    return true;
+    return CreateResult::Created;
 }
 
 Overlay::WindowState Overlay::UpdatePosition() {
@@ -245,7 +241,7 @@ Overlay::WindowState Overlay::UpdatePosition() {
     if (resized || origin.x != trackedX || origin.y != trackedY) {
         const UINT flags = SWP_NOZORDER | SWP_NOACTIVATE | (resized ? 0u : SWP_NOSIZE);
         if (!SetWindowPos(hwnd, nullptr, origin.x, origin.y, width, height, flags)) {
-            return WindowState::Unavailable;
+            return WindowState::PositionFailed;
         }
         gameWidth = width;
         gameHeight = height;
@@ -289,6 +285,9 @@ HWND Overlay::GetCS2WindowHandle() { return hwndCS2; }
 
 LRESULT CALLBACK Overlay::WndProc(HWND hWnd, UINT msg, WPARAM wParam,
                                   LPARAM lParam) {
+  if (msg == WM_NCHITTEST && (GetWindowLongPtrW(hWnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT)) {
+    return HTTRANSPARENT;
+  }
   if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam))
     return 0;
 

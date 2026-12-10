@@ -77,6 +77,9 @@ OffsetSet OffsetParser::ParseJson(const std::string& offsetsJson, const std::str
             result.dwPlantedC4 = GetVal(c, "dwPlantedC4");
             result.dwGlobalVars = GetVal(c, "dwGlobalVars");
         }
+        if (offsetsParsed.contains("matchmaking.dll")) {
+            result.dwGameTypes = GetVal(offsetsParsed["matchmaking.dll"], "dwGameTypes");
+        }
 
         const auto baseEntity = {"C_BaseEntity", "CBaseEntity"};
         const auto playerPawn = {"C_CSPlayerPawn", "CCSPlayerPawn"};
@@ -182,6 +185,7 @@ OffsetSet OffsetParser::ParseHpp(const std::string& offsetsHpp, const std::strin
         result.dwViewMatrix = ParseHppValue(offsetsHpp, "client_dwViewMatrix");
         result.dwPlantedC4 = ParseHppValue(offsetsHpp, "client_dwPlantedC4");
         result.dwGlobalVars = ParseHppValue(offsetsHpp, "client_dwGlobalVars");
+        result.dwGameTypes = ParseHppValue(offsetsHpp, "matchmaking_dwGameTypes");
     }
     // Parse client_dll.hpp for field values
     if (!clientHpp.empty()) {

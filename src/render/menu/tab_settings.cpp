@@ -1,9 +1,11 @@
 #include "tab_settings.h"
 #include "menu.h"
+#include "menu_theme.h"
 #include "ui_components.h"
 #include "config/config_manager.h"
 #include "config/settings.h"
 #include "core/sdk/updater.h"
+#include <algorithm>
 #include <cctype>
 #include <cstring>
 #include <imgui.h>
@@ -121,31 +123,35 @@ void DrawStatusMessage(const std::string &message, bool pending, bool success) {
   }
 
   ImVec4 color =
-      pending ? ImVec4(0.92f, 0.78f, 0.28f, 1.0f)
-              : (success ? ImVec4(0.25f, 0.84f, 0.42f, 1.0f)
-                         : ImVec4(0.86f, 0.33f, 0.33f, 1.0f));
-  ImGui::TextColored(color, "%s", message.c_str());
+      pending ? ImVec4(1.0f, 0.84f, 0.57f, 1.0f)
+              : (success ? ImVec4(0.60f, 0.91f, 0.76f, 1.0f)
+                         : ImVec4(1.0f, 0.68f, 0.72f, 1.0f));
+  ImGui::PushStyleColor(ImGuiCol_Text, color);
+  ImGui::PushTextWrapPos(0.0f);
+  ImGui::TextUnformatted(message.c_str());
+  ImGui::PopTextWrapPos();
+  ImGui::PopStyleColor();
 }
 
-void RenderProfilesCard(Config::GlobalSettings &settings) {
+void RenderProfilesCard() {
   if (!UI::BeginCard("Profiles")) {
     return;
   }
 
-  UI::SectionHeader("Theme", "Global presentation preset for the menu.");
-
-  const char *themes[] = {"Midnight", "Blood", "Cyber", "Lavender",
-                          "Gold", "Monochrome", "Toxic"};
-  int menuTheme = settings.misc.menuTheme;
-  if (ImGui::Combo("Theme Preset", &menuTheme, themes, 7)) {
-    Commit([&](auto &state) { state.misc.menuTheme = menuTheme; });
-    settings.misc.menuTheme = menuTheme;
+  UI::SectionHeader("Appearance");
+  auto &appearance = Genesis::SharedAppearance();
+  int menuTheme = static_cast<int>(std::ranges::find(kMenuPresets, appearance.Selected()) -
+                                   kMenuPresets.begin());
+  if (UI::Combo("Theme", &menuTheme, kMenuPresetNames, IM_ARRAYSIZE(kMenuPresetNames))) {
+    appearance.Select(ThemeForPreset(menuTheme));
   }
+  if (appearance.SaveFailed()) UI::HelpText("Could not save the shared theme.");
 
-  UI::SectionHeader("Profiles", "Save and reload layout presets.");
+  ImGui::Spacing();
+  UI::SectionHeader("Profiles", "Save and load your settings.");
 
-  ImGui::InputText("Profile Name", s_configName, sizeof(s_configName));
-  if (ImGui::Button("Save Current Profile",
+  UI::InputText("Profile Name", s_configName, sizeof(s_configName));
+  if (ImGui::Button("Save profile",
                     ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
     std::string profileName = SanitizeProfileName(s_configName);
     if (!HasNonWhitespace(profileName.c_str())) {
@@ -164,7 +170,7 @@ void RenderProfilesCard(Config::GlobalSettings &settings) {
     }
   }
 
-  if (ImGui::Button("Refresh Profile List",
+  if (ImGui::Button("Refresh list",
                     ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
     RefreshConfigList();
     s_profileActionSuccess = true;
@@ -185,8 +191,10 @@ void RenderProfilesCard(Config::GlobalSettings &settings) {
   ImGui::EndGroup();
   ImGui::PopStyleVar();
 
-  if (!s_configList.empty()) {
-    if (ImGui::Button("Load Selected Profile",
+  if (s_configList.empty()) {
+    UI::HelpText("No saved profiles.");
+  } else {
+    if (ImGui::Button("Load profile",
                       ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
       std::string profileName =
           SanitizeProfileName(s_configList[s_configSelected].c_str());
@@ -217,7 +225,7 @@ void RenderOffsetsCard() {
 
   ImGui::BeginDisabled(AnyOffsetJobPending());
   if (ImGui::Button("Update Offsets From GitHub",
-                    ImVec2(ImGui::GetContentRegionAvail().x, 32))) {
+                    ImVec2(ImGui::GetContentRegionAvail().x, 0.0f))) {
     s_offsetUpdatePending = true;
     s_offsetUpdateSuccess = false;
     s_offsetUpdateMessage = "Updating offsets...";
@@ -225,7 +233,7 @@ void RenderOffsetsCard() {
   }
 
   if (ImGui::Button("Reload Offsets From Disk",
-                    ImVec2(ImGui::GetContentRegionAvail().x, 32))) {
+                    ImVec2(ImGui::GetContentRegionAvail().x, 0.0f))) {
     s_offsetReloadPending = true;
     s_offsetReloadSuccess = false;
     s_offsetReloadMessage = "Reloading cached offsets...";
@@ -255,13 +263,13 @@ void RenderPerformanceCard(Config::GlobalSettings &settings) {
   }
 
   int fpsLimit = settings.performance.fpsLimit;
-  if (ImGui::SliderInt("FPS Limit", &fpsLimit, 10, 500, "%d FPS")) {
+  if (UI::SliderInt("FPS Limit", &fpsLimit, 10, 500, "%d FPS")) {
     Commit([&](auto &state) { state.performance.fpsLimit = fpsLimit; });
     settings.performance.fpsLimit = fpsLimit;
   }
 
   int upsLimit = settings.performance.upsLimit;
-  if (ImGui::SliderInt("UPS Limit", &upsLimit, 10, 500, "%d UPS")) {
+  if (UI::SliderInt("UPS Limit", &upsLimit, 10, 500, "%d UPS")) {
     Commit([&](auto &state) { state.performance.upsLimit = upsLimit; });
     settings.performance.upsLimit = upsLimit;
   }
@@ -296,7 +304,7 @@ void RenderSessionCard(Config::GlobalSettings &settings) {
   ImGui::PushStyleColor(ImGuiCol_ButtonActive,
                         ImVec4(0.45f, 0.06f, 0.06f, 1.0f));
   if (ImGui::Button("Unload And Exit",
-                    ImVec2(ImGui::GetContentRegionAvail().x, 38))) {
+                    ImVec2(ImGui::GetContentRegionAvail().x, UI::Px(36.0f)))) {
     Menu::shouldClose = true;
   }
   ImGui::PopStyleColor(3);
@@ -319,7 +327,7 @@ void RenderTabSettings(int subTab) {
   UI::SettingsColumns(
       [&] {
       if (subTab == 0) {
-        RenderProfilesCard(settings);
+        RenderProfilesCard();
       } else {
         RenderPerformanceCard(settings);
       }

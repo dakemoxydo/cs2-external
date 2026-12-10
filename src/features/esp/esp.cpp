@@ -4,7 +4,10 @@
 #include "core/math/math.h"
 #include "core/sdk/entity.h"
 #include "esp_config.h"
+#include "features/chams/chams.h"
+#include "features/chams/chams_pose.h"
 #include "features/feature_frame.h"
+#include "features/feature_manager.h"
 #include "render/draw/draw_list.h"
 #include "render/overlay/overlay.h"
 #include <algorithm>
@@ -13,6 +16,7 @@
 #include <cmath>
 #include <cstdint>
 #include <imgui.h>
+#include <numbers>
 #include <shared_mutex>
 #include <string>
 #include <unordered_map>
@@ -512,43 +516,92 @@ static void DrawOffscreenIndicator(Render::DrawList &drawList,
   drawList.AddText(cx - 10, cy + 16, distBuf, color);
 }
 
-static void DrawRoundedSkeleton(Render::DrawList &drawList,
-                                const SDK::Entity &player,
-                                const SDK::Matrix4x4 &viewMatrix, int screenWidth,
-                                int screenHeight, const EspSnapshot &s,
-                                float boxWidth) {
+static void DrawSkeleton(Render::DrawList &drawList, const SDK::Entity &player,
+                         const SDK::Matrix4x4 &viewMatrix, int screenWidth,
+                         int screenHeight, const EspSnapshot &s,
+                         const ChamsPose::HeadBounds &headBounds) {
   float boneCol[4] = {s.boneColor[0], s.boneColor[1], s.boneColor[2],
                       s.boneColor[3]};
   float shadowC[4] = {s.skeletonOutlineColor[0], s.skeletonOutlineColor[1],
                       s.skeletonOutlineColor[2], s.skeletonOutlineColor[3]};
 
-  // Draw the rig's actual adjacency graph. Skipping an off-screen bone must
-  // not join unrelated points (the old smoothed chains caused bent skeletons).
-  for (const auto &edge : s_boneConnections) {
-    if (edge[0] >= static_cast<int>(player.bonePositions.size()) ||
-        edge[1] >= static_cast<int>(player.bonePositions.size())) continue;
-    SDK::Vector2 a{}, b{};
-    if (!Core::Math::WorldToScreen(player.bonePositions[edge[0]], a, viewMatrix,
-                                   screenWidth, screenHeight) ||
-        !Core::Math::WorldToScreen(player.bonePositions[edge[1]], b, viewMatrix,
-                                   screenWidth, screenHeight)) continue;
-    if (s.skeletonOutline) drawList.DrawLine(a.x, a.y, b.x, b.y, shadowC, 2.8f);
-    drawList.DrawLine(a.x, a.y, b.x, b.y, boneCol, 1.5f);
+  const auto pose = ChamsPose::ResolveVisualSkeleton(
+      player.bonePositions, player.boneTransforms, player.position);
+  const auto project = [&](const SDK::Vector3 &joint) -> std::optional<SDK::Vector2> {
+    SDK::Vector2 point{};
+    if (Core::Math::WorldToScreen(joint, point, viewMatrix, screenWidth, screenHeight) &&
+        std::isfinite(point.x) && std::isfinite(point.y)) return point;
+    return std::nullopt;
+  };
+  std::array<std::optional<SDK::Vector2>, BONE_COUNT> screen;
+  for (const auto &bone : ChamsPose::kBodyBones) {
+    if (pose.joints[bone.index]) screen[bone.index] = project(*pose.joints[bone.index]);
+  }
+  std::array<std::optional<SDK::Vector2>, 2> toes;
+  for (size_t side = 0; side < toes.size(); ++side) {
+    if (pose.toes[side]) toes[side] = project(*pose.toes[side]);
   }
 
-  if (static_cast<int>(player.bonePositions.size()) > BONE_HEAD) {
-    SDK::Vector2 screenBoneHead;
-    if (Core::Math::WorldToScreen(player.bonePositions[BONE_HEAD], screenBoneHead,
-                                  viewMatrix, screenWidth, screenHeight)) {
-      const float headRadius = boxWidth * 0.18f;
-      if (s.skeletonOutline) {
-        drawList.DrawCircle(screenBoneHead.x, screenBoneHead.y, headRadius + 1.0f,
-                            shadowC, 28, 2.5f);
+  constexpr size_t kHeadSegments = 24;
+  std::array<SDK::Vector2, kHeadSegments> headOutline{};
+  bool hasHeadOutline = false;
+  if (pose.head) {
+    const auto &center = headBounds.center;
+    const auto &half = headBounds.halfSize;
+    const auto centerScreen = project(pose.head->TransformPoint(center));
+    const SDK::Vector3 axes[] = {{half.x, 0, 0}, {0, half.y, 0}, {0, 0, half.z}};
+    float xx = 0.0f, xy = 0.0f, yy = 0.0f;
+    bool axesValid = true;
+    for (const auto &axis : axes) {
+      const auto a = project(pose.head->TransformPoint(
+          {center.x + axis.x, center.y + axis.y, center.z + axis.z}));
+      const auto b = project(pose.head->TransformPoint(
+          {center.x - axis.x, center.y - axis.y, center.z - axis.z}));
+      if (!a || !b) {
+        axesValid = false;
+        break;
       }
-      drawList.DrawCircle(screenBoneHead.x, screenBoneHead.y, headRadius, boneCol,
-                          28, 1.2f);
+      const float dx = (a->x - b->x) * 0.5f;
+      const float dy = (a->y - b->y) * 0.5f;
+      xx += dx * dx;
+      xy += dx * dy;
+      yy += dy * dy;
+    }
+    // Project the head ellipsoid's three axes into a single screen ellipse.
+    if (centerScreen && axesValid && xx > 0.01f) {
+      const float width = std::sqrt(xx), shear = xy / width;
+      const float height = std::sqrt(std::max(0.0f, yy - shear * shear));
+      for (size_t i = 0; i < headOutline.size(); ++i) {
+        constexpr float step = 2.0f * std::numbers::pi_v<float> / kHeadSegments;
+        const float angle = static_cast<float>(i) * step;
+        headOutline[i] = {centerScreen->x + width * std::cos(angle),
+                          centerScreen->y + shear * std::cos(angle) + height * std::sin(angle)};
+      }
+      hasHeadOutline = true;
     }
   }
+
+  auto drawRig = [&](float (&color)[4], float thickness) {
+    for (const auto &bone : ChamsPose::kBodyBones) {
+      if (bone.parent < 0 || !screen[bone.parent] || !screen[bone.index]) continue;
+      const auto &a = *screen[bone.parent];
+      const auto &b = *screen[bone.index];
+      drawList.DrawLine(a.x, a.y, b.x, b.y, color, thickness);
+    }
+    for (size_t i = 0; i < toes.size(); ++i) {
+      const auto &ankle = screen[i == 0 ? BONE_ANKLE_L : BONE_ANKLE_R];
+      if (ankle && toes[i]) drawList.DrawLine(ankle->x, ankle->y, toes[i]->x, toes[i]->y, color, thickness);
+    }
+    if (hasHeadOutline) {
+      for (size_t i = 0; i < headOutline.size(); ++i) {
+        const auto &a = headOutline[i];
+        const auto &b = headOutline[(i + 1) % headOutline.size()];
+        drawList.DrawLine(a.x, a.y, b.x, b.y, color, thickness);
+      }
+    }
+  };
+  if (s.skeletonOutline) drawRig(shadowC, 3.2f);
+  drawRig(boneCol, 1.45f);
 }
 
 void Esp::Render(const FeatureFrame &frame, Render::DrawList &drawList) {
@@ -577,6 +630,7 @@ void Esp::Render(const FeatureFrame &frame, Render::DrawList &drawList) {
 
   const SDK::Matrix4x4 viewMatrix = game.viewMatrix;
   const auto &players = game.players;
+  auto *chams = s.showBones ? dynamic_cast<Chams *>(FeatureManager::GetFeature("Chams")) : nullptr;
 
   for (const auto &player : players) {
     if (!player.IsValid() || !player.IsAlive()) {
@@ -713,8 +767,10 @@ void Esp::Render(const FeatureFrame &frame, Render::DrawList &drawList) {
     if (s.showBones && !player.bonePositions.empty() &&
         (s.skeletonMaxDistance <= 0.0f ||
          player.distance <= s.skeletonMaxDistance)) {
-      DrawRoundedSkeleton(drawList, player, viewMatrix, screenWidth, screenHeight,
-                          s, width);
+      const auto *bounds = chams ? chams->FindAgentHeadBounds(player.team, player.modelName) : nullptr;
+      constexpr ChamsPose::HeadBounds defaultHead;
+      DrawSkeleton(drawList, player, viewMatrix, screenWidth, screenHeight, s,
+                   bounds ? *bounds : defaultHead);
     }
   }
 }

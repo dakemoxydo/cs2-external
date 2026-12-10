@@ -59,26 +59,26 @@ void RenderRadarCard(Config::GlobalSettings &settings) {
 
     const char *maps[] = {"Custom", "Mirage", "Dust2", "Inferno", "Nuke"};
     int mapIndex = settings.radar.mapIndex;
-    if (ImGui::Combo("Map Profile", &mapIndex, maps, 5)) {
+    if (UI::Combo("Map Profile", &mapIndex, maps, 5)) {
       Commit([&](auto &state) { state.radar.mapIndex = mapIndex; });
       settings.radar.mapIndex = mapIndex;
     }
 
     float radarZoom = settings.radar.zoom;
-    if (ImGui::SliderFloat("Zoom", &radarZoom, 0.10f, 3.0f, "%.2f")) {
+    if (UI::SliderFloat("Zoom", &radarZoom, 0.10f, 3.0f, "%.2f")) {
       Commit([&](auto &state) { state.radar.zoom = radarZoom; });
       settings.radar.zoom = radarZoom;
     }
 
     float radarPointSize = settings.radar.pointSize;
-    if (ImGui::SliderFloat("Point Size", &radarPointSize, 2.0f, 8.0f,
+    if (UI::SliderFloat("Point Size", &radarPointSize, 2.0f, 8.0f,
                            "%.1f")) {
       Commit([&](auto &state) { state.radar.pointSize = radarPointSize; });
       settings.radar.pointSize = radarPointSize;
     }
 
     float radarBgAlpha = settings.radar.bgAlpha;
-    if (ImGui::SliderFloat("Background Alpha", &radarBgAlpha, 0.05f, 1.0f,
+    if (UI::SliderFloat("Background Alpha", &radarBgAlpha, 0.05f, 1.0f,
                            "%.2f")) {
       Commit([&](auto &state) { state.radar.bgAlpha = radarBgAlpha; });
       settings.radar.bgAlpha = radarBgAlpha;
@@ -191,7 +191,7 @@ void RenderAlertsCard(Config::GlobalSettings &settings) {
 
   if (settings.soundEsp.enabled) {
     float footstepRadius = settings.soundEsp.footstepMaxRadius;
-    if (ImGui::SliderFloat("Footstep Radius", &footstepRadius, 10.0f, 60.0f,
+    if (UI::SliderFloat("Footstep Radius", &footstepRadius, 10.0f, 60.0f,
                            "%.0f")) {
       Commit([&](auto &state) {
         state.soundEsp.footstepMaxRadius = footstepRadius;
@@ -200,19 +200,19 @@ void RenderAlertsCard(Config::GlobalSettings &settings) {
     }
 
     float jumpRadius = settings.soundEsp.jumpMaxRadius;
-    if (ImGui::SliderFloat("Jump Radius", &jumpRadius, 15.0f, 80.0f, "%.0f")) {
+    if (UI::SliderFloat("Jump Radius", &jumpRadius, 15.0f, 80.0f, "%.0f")) {
       Commit([&](auto &state) { state.soundEsp.jumpMaxRadius = jumpRadius; });
       settings.soundEsp.jumpMaxRadius = jumpRadius;
     }
 
     float landRadius = settings.soundEsp.landMaxRadius;
-    if (ImGui::SliderFloat("Land Radius", &landRadius, 20.0f, 100.0f, "%.0f")) {
+    if (UI::SliderFloat("Land Radius", &landRadius, 20.0f, 100.0f, "%.0f")) {
       Commit([&](auto &state) { state.soundEsp.landMaxRadius = landRadius; });
       settings.soundEsp.landMaxRadius = landRadius;
     }
 
     float expandDuration = settings.soundEsp.expandDuration;
-    if (ImGui::SliderFloat("Expand Time", &expandDuration, 0.1f, 2.0f,
+    if (UI::SliderFloat("Expand Time", &expandDuration, 0.1f, 2.0f,
                            "%.1f s")) {
       Commit([&](auto &state) {
         state.soundEsp.expandDuration = expandDuration;
@@ -221,19 +221,19 @@ void RenderAlertsCard(Config::GlobalSettings &settings) {
     }
 
     float fadeDuration = settings.soundEsp.fadeDuration;
-    if (ImGui::SliderFloat("Fade Time", &fadeDuration, 0.3f, 3.0f, "%.1f s")) {
+    if (UI::SliderFloat("Fade Time", &fadeDuration, 0.3f, 3.0f, "%.1f s")) {
       Commit([&](auto &state) { state.soundEsp.fadeDuration = fadeDuration; });
       settings.soundEsp.fadeDuration = fadeDuration;
     }
 
     float thickness = settings.soundEsp.thickness;
-    if (ImGui::SliderFloat("Thickness", &thickness, 1.0f, 5.0f, "%.1f")) {
+    if (UI::SliderFloat("Thickness", &thickness, 1.0f, 5.0f, "%.1f")) {
       Commit([&](auto &state) { state.soundEsp.thickness = thickness; });
       settings.soundEsp.thickness = thickness;
     }
 
     int segments = settings.soundEsp.segments;
-    if (ImGui::SliderInt("Segments", &segments, 16, 64)) {
+    if (UI::SliderInt("Segments", &segments, 16, 64)) {
       Commit([&](auto &state) { state.soundEsp.segments = segments; });
       settings.soundEsp.segments = segments;
     }

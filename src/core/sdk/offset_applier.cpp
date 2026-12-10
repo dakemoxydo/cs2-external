@@ -27,6 +27,7 @@ void OffsetApplier::LogStatus(const OffsetSet& parsed) const {
     log("dwViewMatrix", parsed.dwViewMatrix);
     log("dwPlantedC4", parsed.dwPlantedC4);
     log("dwGlobalVars", parsed.dwGlobalVars);
+    log("dwGameTypes", parsed.dwGameTypes);
     log("m_iHealth", parsed.m_iHealth);
     log("m_iTeamNum", parsed.m_iTeamNum);
     log("m_vOldOrigin", parsed.m_vOldOrigin);

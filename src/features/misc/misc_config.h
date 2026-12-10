@@ -10,7 +10,6 @@ struct MiscConfig {
   float crosshairThickness = 1.5f;
   bool crosshairGap = true; // gap in center of cross
 
-  int menuTheme = 0; // 0=Midnight, 1=Blood, 2=Cyber, 3=Lavender, 4=Gold,
-                     // 5=Monochrome, 6=Toxic
+  int menuTheme = 0; // 0=Blue, 1=Blood, 2=Cyber, 3=Purple, 4=Gold, 5=Dark, 6=Toxic
 };
 } // namespace Features

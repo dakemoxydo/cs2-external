@@ -23,10 +23,13 @@ cs2overlay/
 |-- .gitignore
 |-- .gitmodules
 |-- assets/
-|   `-- player_preview/
-|       |-- tm_phoenix.glb
-|       |-- ctm_sas.glb
-|       `-- agent variants...
+|   |-- player_preview/
+|   |   |-- tm_phoenix.glb
+|   |   |-- ctm_sas.glb
+|   |   `-- agent variants...
+|   `-- maps/
+|       |-- de_mirage_physics.glb
+|       `-- <mapname>_physics.glb...
 |-- build/
 |   `-- Release/
 |       |-- cs2overlay.exe
@@ -472,10 +475,13 @@ Current behavior:
 
 Responsibilities:
 - load and cache skinned GLB meshes from `assets/player_preview` by side and model name
-- upload meshes to DX11
+- load the current map's collision GLB from `assets/maps/<mapname>_physics.glb`
+- upload meshes and map geometry to DX11
 - use the model resource name and body bone positions published in each player snapshot
 - build skinning matrices
 - depth-test the agent meshes against each other in the overlay
+- rasterize map collision depth once per frame and color each Chams fragment from
+  the per-fragment visible/occluded test
 - queue and flush custom mesh draws
 
 The side defaults are `tm_phoenix.glb` (T) and `ctm_sas.glb` (CT).
@@ -487,6 +493,18 @@ and the legacy pose order against the torso and limb chains.
 An implausible limb sample and its descendants
 inherit the last usable parent transform.
 When the skeleton is unavailable, the model uses its bind pose at the player origin.
+
+Map occlusion:
+- `snapshot.mapName` is read from `matchmaking.dll` (`dwGameTypes + 0x120`,
+  CUtlString data at `+4`) and sanitized before it is used as a filename.
+- Map GLB `POSITION` values are already Source units with Z up; node conversions
+  are ignored so geometry stays in the same world space as player positions.
+- The map depth pass uses the game `viewMatrix`, writes positive `clipW` into an
+  R32F target with MIN blending, and Chams compares each fragment's `clipW`
+  against that buffer. `Occlusion Bias` compensates for surface co-planarity.
+- With map occlusion enabled and a loaded map, the per-fragment result selects the
+  team visible or hidden color. Without a map asset (or with the option off), the
+  spotted/visible-check state remains the fallback selector.
 
 Critical rules:
 - do not assume arbitrary game bone memory layouts without verifying against the project’s current `BoneData` usage
@@ -585,7 +603,23 @@ Runtime `Chams` assets are loaded from:
 
 ```text
 assets/player_preview/
+assets/maps/
 ```
+
+Map files are exported from each map VPK with Source2Viewer CLI:
+
+```text
+Source2Viewer-CLI.exe -i <map>.vpk -f "maps/<map>/world_physics.vmdl_c" \
+  -o <map>.glb --gltf_export_format glb --gltf_export_extras
+```
+
+The extractor writes `<map>.glb` (empty world model wrapper) and
+`<map>_physics.glb` (collision geometry). Only the `_physics.glb` file is
+required at runtime; the loader also accepts `<map>.glb` as a fallback.
+
+Run the installed `cs2overlay.exe --self-test-chams-maps` to load the map
+geometry on Direct3D 11 WARP and compare both color settings on one SAS model
+partially obscured by a wall on Mirage. The test runs without starting CS2.
 
 If mesh filenames or asset folder structure change, update:
 - the feature loader in `src/features/chams/chams.cpp`
@@ -602,6 +636,7 @@ Responsibilities:
 - run the Release tests through CTest
 - copy local offset cache files into the runtime cache directory
 - install the executable and agent assets into the Release prefix
+- install map collision GLBs from `assets/maps` when present
 - verify the catalog, side defaults and source GLBs are present after installation
 
 ## 10. Current Constraints
@@ -610,6 +645,8 @@ Responsibilities:
 - the optional binary mutation step is disabled by default because it breaks reproducible builds
 - offset files are still external inputs
 - final visual correctness of `Chams` depends on mesh export quality and bone mapping quality
+- map occlusion depends on exported collision geometry and does not account for
+  transparent or gameplay-specific visibility blockers
 
 These are reasons to centralize and document behavior carefully, not reasons to duplicate logic.
 
@@ -680,6 +717,7 @@ These are reasons to centralize and document behavior carefully, not reasons to 
 ### If you change `Chams`
 
 - verify mesh asset path still resolves
+- verify map asset path and map-name plumbing still resolve
 - verify GLB loader assumptions still match the exported models
 - verify bone mapping assumptions still hold
 - if deformation math changes, test both T and CT meshes

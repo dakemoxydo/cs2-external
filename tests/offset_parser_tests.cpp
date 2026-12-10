@@ -9,6 +9,9 @@ int main() {
       "dwEntityList": 4096,
       "dwLocalPlayerPawn": 8192,
       "dwViewMatrix": 12288
+    },
+    "matchmaking.dll": {
+      "dwGameTypes": 1765312
     }
   })";
   const std::string client = R"({
@@ -46,6 +49,7 @@ int main() {
   assert(parsed.m_bIsLocalPlayerController == 60);
   assert(parsed.m_entitySpottedState == 64);
   assert(parsed.m_bSpottedByMask == 12);
+  assert(parsed.dwGameTypes == 0x1AEFC0);
 
   SDK::OffsetFileLoader::FileResult coreOnlyFiles;
   coreOnlyFiles.offsetsJson = offsets;
@@ -56,9 +60,12 @@ int main() {
   assert(coreOnly.MissingCount() > 0);
 
   SDK::OffsetFileLoader::FileResult headerFiles;
-  headerFiles.offsetsHpp = "#define client_dwEntityList 0x1000\n";
+  headerFiles.offsetsHpp =
+      "#define client_dwEntityList 0x1000\n"
+      "#define matchmaking_dwGameTypes 0x1AEFC0\n";
   headerFiles.clientHpp = "#define CModelState_m_ModelName 0xA8\n";
   assert(parser.Parse(headerFiles).m_ModelName == 0xA8);
+  assert(parser.Parse(headerFiles).dwGameTypes == 0x1AEFC0);
 
   SDK::OffsetFileLoader::FileResult invalidFiles;
   invalidFiles.offsetsJson = "{}";

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/application/overlay_phase.h"
 #include <chrono>
 #include <filesystem>
 #include <optional>
@@ -7,6 +8,8 @@
 #include <windows.h>
 
 namespace Launcher {
+
+enum class StatusTone { Neutral, Pending, Ready, Error };
 
 class Session {
 public:
@@ -23,6 +26,9 @@ public:
     bool Stopping() const { return stopDeadline_.has_value(); }
     DWORD Pid() const { return pid_; }
     const std::string &Status() const { return status_; }
+    const std::string &StatusDetail() const { return statusDetail_; }
+    StatusTone Tone() const { return tone_; }
+    Genesis::OverlayPhase Phase() const { return phase_; }
     const std::string &Log() const { return log_; }
 
 private:
@@ -31,6 +37,9 @@ private:
 
     void Release();
     bool ReadLog();
+    bool ReadPhase();
+    void SetPhaseStatus(Genesis::OverlayPhase phase);
+    void SetStatus(StatusTone tone, const char *title, std::string detail = {});
     void Error(const char *action, DWORD code);
 
     HANDLE process_ = nullptr;
@@ -38,11 +47,15 @@ private:
     HANDLE job_ = nullptr;
     HANDLE launchLease_ = nullptr;
     HANDLE logReader_ = nullptr;
+    Genesis::OverlayPhaseChannel phaseChannel_;
+    Genesis::OverlayPhase phase_ = Genesis::OverlayPhase::Starting;
     DWORD pid_ = 0;
     bool forced_ = false;
     bool terminatingJob_ = false;
     std::optional<Clock::time_point> stopDeadline_;
     std::string status_ = "Оверлей выгружен";
+    std::string statusDetail_;
+    StatusTone tone_ = StatusTone::Neutral;
     std::string log_;
 };
 

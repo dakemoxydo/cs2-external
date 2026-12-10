@@ -48,6 +48,10 @@ set "PHASE=Install Release build"
 echo [BUILD] %PHASE%
 "%CMAKE_EXE%" --install build --config Release --prefix "%RELEASE_DIR%" || goto :failed
 
+set "PHASE=Verify offline depth preview"
+echo [BUILD] %PHASE%
+"%CMAKE_EXE%" -E env "%RELEASE_DIR%\GenesisLauncher.exe" --self-test-scene-preview || goto :failed
+
 set "PHASE=Verify installed agent models"
 for %%F in (catalog.json tm_phoenix.glb ctm_sas.glb) do (
     if not exist "%RELEASE_MODELS%\%%F" (

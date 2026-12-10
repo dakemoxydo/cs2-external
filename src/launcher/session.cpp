@@ -6,6 +6,7 @@
 #include <memory>
 #include <objbase.h>
 #include <tlhelp32.h>
+#include <utility>
 #include <vector>
 
 namespace Launcher {
@@ -174,6 +175,7 @@ bool Session::Start(const std::filesystem::path &program) {
         return false;
     }
     log_.clear();
+    phase_ = Genesis::OverlayPhase::Starting;
 
     std::wstring imagePath;
     if (const DWORD error = ResolveProgramPath(program, imagePath); error != ERROR_SUCCESS) {
@@ -213,6 +215,12 @@ bool Session::Start(const std::filesystem::path &program) {
         Release();
         return false;
     }
+    if (const DWORD error = phaseChannel_.Create(eventName); error != ERROR_SUCCESS) {
+        Error("Не удалось создать канал состояния", error);
+        Release();
+        return false;
+    }
+    phaseChannel_.Publish(phase_);
 
     job_ = CreateJobObjectW(nullptr, nullptr);
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
@@ -268,9 +276,9 @@ bool Session::Start(const std::filesystem::path &program) {
         Release();
         return false;
     }
-    status_ = "Оверлей запущен";
+    SetStatus(StatusTone::Pending, "Запускаем оверлей…");
     if (stopped) {
-        status_ += " · убрано старых процессов: " + std::to_string(stopped);
+        log_ = "[Genesis] Закрыто старых процессов: " + std::to_string(stopped) + "\n";
     }
     return true;
 }
@@ -279,7 +287,7 @@ void Session::Stop() {
     if (!Running() || Stopping()) {
         return;
     }
-    status_ = "Останавливаем оверлей…";
+    SetStatus(StatusTone::Pending, "Останавливаем оверлей…");
     stopDeadline_ = Clock::now() + std::chrono::milliseconds(kShutdownTimeoutMs);
     if (!SetEvent(stopEvent_)) {
         Error("Не удалось отправить сигнал остановки", GetLastError());
@@ -291,11 +299,12 @@ bool Session::Poll() {
         return false;
     }
 
-    const bool logUpdated = ReadLog();
+    bool updated = ReadLog();
     const bool overlayExited = WaitForSingleObject(process_, 0) == WAIT_OBJECT_0;
+    if (!Stopping() && !terminatingJob_) updated |= ReadPhase();
     const bool timedOut = stopDeadline_ && Clock::now() >= *stopDeadline_;
     if (!overlayExited && !timedOut && !terminatingJob_) {
-        return logUpdated;
+        return updated;
     }
 
     JOBOBJECT_BASIC_ACCOUNTING_INFORMATION members{};
@@ -327,17 +336,62 @@ bool Session::Poll() {
         if (!GetExitCodeProcess(process_, &code)) {
             Error("Не удалось прочитать код выхода", GetLastError());
         } else if (forced_) {
-            status_ = "Оверлей выгружен принудительно";
+            SetStatus(StatusTone::Neutral, "Оверлей выгружен принудительно");
         } else if (code != 0) {
-            Error("Оверлей завершился с ошибкой", code);
+            const auto finalPhase = phaseChannel_.Read();
+            if (finalPhase == Genesis::OverlayPhase::GraphicsFailed ||
+                finalPhase == Genesis::OverlayPhase::RuntimeFailed) {
+                SetPhaseStatus(finalPhase);
+                statusDetail_ += " Код: " + std::to_string(code) + ".";
+            } else {
+                Error("Оверлей завершился с ошибкой", code);
+            }
         } else {
-            status_ = "Оверлей выгружен";
+            SetStatus(StatusTone::Neutral, "Оверлей выгружен");
         }
         Release();
         return true;
     }
 
-    return logUpdated;
+    return updated;
+}
+
+bool Session::ReadPhase() {
+    const auto phase = phaseChannel_.Read();
+    if (phase == phase_) return false;
+    SetPhaseStatus(phase);
+    return true;
+}
+
+void Session::SetPhaseStatus(Genesis::OverlayPhase phase) {
+    using Genesis::OverlayPhase;
+    phase_ = phase;
+    switch (phase) {
+    case OverlayPhase::Starting:
+        SetStatus(StatusTone::Pending, "Запускаем оверлей…");
+        break;
+    case OverlayPhase::WaitingForWindow:
+        SetStatus(StatusTone::Pending, "Ожидаем окно CS2", "Откройте или разверните CS2.");
+        break;
+    case OverlayPhase::PreparingGraphics:
+        SetStatus(StatusTone::Pending, "Подготовка графики");
+        break;
+    case OverlayPhase::Ready:
+        SetStatus(StatusTone::Ready, "Оверлей готов", "Откройте меню клавишей Insert.");
+        break;
+    case OverlayPhase::RecoveringGraphics:
+        SetStatus(StatusTone::Pending, "Восстанавливаем графику…");
+        break;
+    case OverlayPhase::GraphicsError:
+        SetStatus(StatusTone::Error, "Ошибка графики", "Повторяем инициализацию оверлея.");
+        break;
+    case OverlayPhase::GraphicsFailed:
+        SetStatus(StatusTone::Error, "Ошибка графики", "Не удалось восстановить рендер.");
+        break;
+    case OverlayPhase::RuntimeFailed:
+        SetStatus(StatusTone::Error, "Ошибка оверлея", "Сеанс завершился из-за ошибки.");
+        break;
+    }
 }
 
 bool Session::ReadLog() {
@@ -373,6 +427,7 @@ bool Session::ReadLog() {
 }
 
 void Session::Release() {
+    phaseChannel_.Reset();
     if (job_) {
         CloseHandle(job_);
         job_ = nullptr;
@@ -400,7 +455,14 @@ void Session::Release() {
 }
 
 void Session::Error(const char *action, DWORD code) {
-    status_ = std::string(action) + " (код " + std::to_string(code) + ")";
+    SetStatus(StatusTone::Error, Running() ? "Ошибка сеанса" : "Ошибка запуска",
+              std::string(action) + " (код " + std::to_string(code) + ")");
+}
+
+void Session::SetStatus(StatusTone tone, const char *title, std::string detail) {
+    tone_ = tone;
+    status_ = title;
+    statusDetail_ = std::move(detail);
 }
 
 } // namespace Launcher

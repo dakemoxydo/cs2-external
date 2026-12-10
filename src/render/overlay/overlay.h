@@ -7,8 +7,9 @@
 namespace Render {
 class Overlay {
 public:
-  enum class WindowState { Unavailable, Ready, Resized };
-  static bool Create();
+  enum class CreateResult { Created, WaitingForWindow, Failed };
+  enum class WindowState { Unavailable, PositionFailed, Ready, Resized };
+  static CreateResult Create();
   static void Destroy();
   static HWND GetWindowHandle();
   static HWND GetCS2WindowHandle();

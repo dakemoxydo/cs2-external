@@ -1,10 +1,75 @@
 #include "renderer.h"
-#include <dxgi.h>
 #include "utils/logger.h"
+#include <dcomp.h>
+#include <dwmapi.h>
+#include <dxgi1_2.h>
 
 namespace Render {
 
 using Microsoft::WRL::ComPtr;
+
+namespace {
+
+ComPtr<IDCompositionDevice> s_composition;
+ComPtr<IDCompositionTarget> s_compositionTarget;
+
+constexpr D3D_FEATURE_LEVEL kFeatureLevels[]{D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0};
+
+void ConfigureCompositionWindow(HWND hwnd, bool composition) {
+  const LONG_PTR current = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+  const LONG_PTR style = composition ? current | WS_EX_NOREDIRECTIONBITMAP
+                                     : current & ~WS_EX_NOREDIRECTIONBITMAP;
+  if (style != current) SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style);
+  SetLayeredWindowAttributes(hwnd, RGB(0, 0, 0), 255,
+                             composition ? LWA_ALPHA : LWA_COLORKEY);
+  const MARGINS margins = composition ? MARGINS{} : MARGINS{-1, -1, -1, -1};
+  DwmExtendFrameIntoClientArea(hwnd, &margins);
+}
+
+bool InitComposition(HWND hwnd, ComPtr<ID3D11Device> &device,
+                     ComPtr<ID3D11DeviceContext> &context,
+                     ComPtr<IDXGISwapChain> &swapChain) {
+  RECT client{};
+  if (!GetClientRect(hwnd, &client) || client.right <= 0 || client.bottom <= 0) return false;
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                               D3D11_CREATE_DEVICE_BGRA_SUPPORT, kFeatureLevels, 2,
+                               D3D11_SDK_VERSION, &device, nullptr, &context))) return false;
+
+  ComPtr<IDXGIDevice> dxgiDevice;
+  ComPtr<IDXGIAdapter> adapter;
+  ComPtr<IDXGIFactory2> factory;
+  if (FAILED(device.As(&dxgiDevice)) || FAILED(dxgiDevice->GetAdapter(&adapter)) ||
+      FAILED(adapter->GetParent(IID_PPV_ARGS(&factory)))) return false;
+
+  DXGI_SWAP_CHAIN_DESC1 desc{};
+  desc.Width = static_cast<UINT>(client.right);
+  desc.Height = static_cast<UINT>(client.bottom);
+  desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  desc.SampleDesc.Count = 1;
+  desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+  desc.BufferCount = 2;
+  desc.Scaling = DXGI_SCALING_STRETCH;
+  desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+  desc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+
+  ComPtr<IDXGISwapChain1> chain;
+  ComPtr<IDCompositionDevice> composition;
+  ComPtr<IDCompositionTarget> target;
+  ComPtr<IDCompositionVisual> visual;
+  if (FAILED(factory->CreateSwapChainForComposition(device.Get(), &desc, nullptr, &chain)) ||
+      FAILED(DCompositionCreateDevice(dxgiDevice.Get(), IID_PPV_ARGS(&composition))) ||
+      FAILED(composition->CreateTargetForHwnd(hwnd, TRUE, &target)) ||
+      FAILED(composition->CreateVisual(&visual)) ||
+      FAILED(visual->SetContent(chain.Get())) || FAILED(target->SetRoot(visual.Get())) ||
+      FAILED(composition->Commit())) return false;
+
+  s_composition = std::move(composition);
+  s_compositionTarget = std::move(target);
+  swapChain = std::move(chain);
+  return true;
+}
+
+} // namespace
 
 ComPtr<ID3D11Device> Renderer::pDevice;
 ComPtr<ID3D11DeviceContext> Renderer::pContext;
@@ -35,8 +100,15 @@ void Renderer::ReleaseRenderTarget() {
 
 bool Renderer::Init(HWND hwnd) {
   Shutdown();
+  if (InitComposition(hwnd, pDevice, pContext, pSwapChain) && CreateRenderTarget()) {
+    ConfigureCompositionWindow(hwnd, true);
+    return true;
+  }
+  Shutdown();
+  ConfigureCompositionWindow(hwnd, false);
+  Utils::Logger::Warn("DirectComposition unavailable, using the layered swap chain");
 
-  // Keep the blt-model swap chain for the layered overlay window.
+  // The blt-model swap chain is the fallback for composition setup failures.
   DXGI_SWAP_CHAIN_DESC sd = {};
   sd.BufferCount = 2;
   sd.BufferDesc.Width = 0;
@@ -54,14 +126,9 @@ bool Renderer::Init(HWND hwnd) {
 
   UINT createDeviceFlags = 0;
   D3D_FEATURE_LEVEL featureLevel = D3D_FEATURE_LEVEL_11_0;
-  const D3D_FEATURE_LEVEL featureLevelArray[2] = {
-      D3D_FEATURE_LEVEL_11_0,
-      D3D_FEATURE_LEVEL_10_0,
-  };
-
   const HRESULT result = D3D11CreateDeviceAndSwapChain(
       nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, createDeviceFlags,
-      featureLevelArray, 2, D3D11_SDK_VERSION, &sd, &pSwapChain, &pDevice,
+      kFeatureLevels, 2, D3D11_SDK_VERSION, &sd, &pSwapChain, &pDevice,
       &featureLevel, &pContext);
   if (FAILED(result)) {
     Utils::Logger::Error("D3D11CreateDeviceAndSwapChain failed (0x%08X)",
@@ -90,7 +157,7 @@ bool Renderer::HandleResize(int width, int height) {
   if (FAILED(pSwapChain->ResizeBuffers(0, static_cast<UINT>(width),
                                        static_cast<UINT>(height),
                                        DXGI_FORMAT_UNKNOWN,
-                                       DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH))) {
+                                       s_composition ? 0 : DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH))) {
     return false;
   }
 
@@ -105,6 +172,12 @@ void Renderer::Shutdown() {
     pContext->Flush();
   }
 
+  if (s_compositionTarget) {
+    s_compositionTarget->SetRoot(nullptr);
+    s_composition->Commit();
+  }
+  s_compositionTarget.Reset();
+  s_composition.Reset();
   pSwapChain.Reset();
   pContext.Reset();
   pDevice.Reset();

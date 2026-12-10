@@ -1,5 +1,6 @@
 #pragma once
 #include "app_state.h"
+#include "overlay_phase.h"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -11,11 +12,11 @@ namespace Core {
 
 class Application {
 public:
-    explicit Application(HANDLE stopEvent = nullptr);
+    explicit Application(HANDLE stopEvent = nullptr, Genesis::OverlayPhaseChannel *phaseChannel = nullptr);
     ~Application();
 
     bool Initialize();
-    void Run();
+    bool Run();
     void Shutdown();
 
     AppState& GetState() { return state_; }
@@ -23,16 +24,19 @@ public:
 
 private:
     void MemoryThreadLoop();
-    void RenderLoop();
+    bool RenderLoop();
     void ProcessInput(bool overlayEscapePressed);
     void CheckOffsetsUpdate();
     bool InitializeRendering();
     bool RecoverRendering();
     bool StopRequested() const;
+    void ReportPhase(Genesis::OverlayPhase phase);
     void SetGameUpdatesNeeded(bool needed);
 
     AppState state_;
     HANDLE stopEvent_;
+    Genesis::OverlayPhaseChannel *phaseChannel_;
+    Genesis::OverlayPhase phase_ = Genesis::OverlayPhase::Starting;
     HWND pendingMenuWindow_ = nullptr;
     std::chrono::steady_clock::time_point menuOpenDeadline_{};
     HWND gameMenuOpenedByOverlay_ = nullptr;

@@ -19,6 +19,7 @@ public:
   static void Update();
 
   static void EnableBoneRead(bool enable);
+  static void EnableSkeletonRead(bool enable);
   static void EnableChamsRead(bool enable);
   static void EnableWeaponRead(bool enable);
   static void SetInterpolationFactor(float factor);
@@ -55,6 +56,7 @@ private:
   static GameStateStore s_stateStore;
   static uintptr_t clientBase;
   static std::atomic<bool> s_readBones;
+  static std::atomic<bool> s_readSkeleton;
   static std::atomic<bool> s_readChams;
   static std::atomic<bool> s_readWeapons;
   static std::atomic<float> s_interpolationFactor;

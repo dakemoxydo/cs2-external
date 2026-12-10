@@ -2,9 +2,13 @@
 #include "ui_components.h"
 #include "config/settings.h"
 #include "core/game/game_manager.h"
+#include "features/chams/chams.h"
 #include "features/esp/esp_config.h"
+#include "features/feature_manager.h"
 #include <algorithm>
+#include <cmath>
 #include <imgui.h>
+#include <numbers>
 #include <utility>
 
 namespace Render {
@@ -64,7 +68,7 @@ void RenderPlayerEspCard(Config::GlobalSettings &settings) {
     if (settings.esp.showBox) {
       const char *boxStyles[] = {"Rect", "Corners", "Filled"};
       int boxStyle = static_cast<int>(settings.esp.boxStyle);
-      if (ImGui::Combo("Box Style", &boxStyle, boxStyles, 3)) {
+      if (UI::Combo("Box Style", &boxStyle, boxStyles, 3)) {
         auto finalStyle = static_cast<Features::BoxStyle>(boxStyle);
         Commit([&](auto &state) { state.esp.boxStyle = finalStyle; });
         settings.esp.boxStyle = finalStyle;
@@ -72,7 +76,7 @@ void RenderPlayerEspCard(Config::GlobalSettings &settings) {
 
       if (settings.esp.boxStyle == Features::BoxStyle::Filled) {
         float fillBoxAlpha = settings.esp.fillBoxAlpha;
-        if (ImGui::SliderFloat("Box Fill", &fillBoxAlpha, 0.02f, 0.50f,
+        if (UI::SliderFloat("Box Fill", &fillBoxAlpha, 0.02f, 0.50f,
                                "%.2f")) {
           Commit([&](auto &state) { state.esp.fillBoxAlpha = fillBoxAlpha; });
           settings.esp.fillBoxAlpha = fillBoxAlpha;
@@ -168,7 +172,7 @@ void RenderVisibilityCard(Config::GlobalSettings &settings) {
     if (settings.esp.showHealth) {
       const char *hpStyles[] = {"Side", "Bottom"};
       int healthStyle = static_cast<int>(settings.esp.healthBarStyle);
-      if (ImGui::Combo("Health Layout", &healthStyle, hpStyles, 2)) {
+      if (UI::Combo("Health Layout", &healthStyle, hpStyles, 2)) {
         auto finalStyle = static_cast<Features::HealthBarStyle>(healthStyle);
         Commit([&](auto &state) { state.esp.healthBarStyle = finalStyle; });
         settings.esp.healthBarStyle = finalStyle;
@@ -206,7 +210,7 @@ void RenderTraceCard(Config::GlobalSettings &settings) {
     }
 
     float tracerThickness = settings.esp.bulletTracerThickness;
-    if (ImGui::SliderFloat("Tracer Thickness", &tracerThickness, 1.0f, 5.0f,
+    if (UI::SliderFloat("Tracer Thickness", &tracerThickness, 1.0f, 5.0f,
                            "%.1f")) {
       Commit([&](auto &state) {
         state.esp.bulletTracerThickness = tracerThickness;
@@ -215,7 +219,7 @@ void RenderTraceCard(Config::GlobalSettings &settings) {
     }
 
     float tracerLife = settings.esp.bulletTracerLife;
-    if (ImGui::SliderFloat("Tracer Life", &tracerLife, 0.15f, 2.0f,
+    if (UI::SliderFloat("Tracer Life", &tracerLife, 0.15f, 2.0f,
                            "%.2f s")) {
       Commit([&](auto &state) { state.esp.bulletTracerLife = tracerLife; });
       settings.esp.bulletTracerLife = tracerLife;
@@ -239,7 +243,7 @@ void RenderTraceCard(Config::GlobalSettings &settings) {
     }
 
     float hitmarkerLife = settings.esp.hitmarkerLife;
-    if (ImGui::SliderFloat("Hitmarker Life", &hitmarkerLife, 0.08f, 0.60f,
+    if (UI::SliderFloat("Hitmarker Life", &hitmarkerLife, 0.08f, 0.60f,
                            "%.2f s")) {
       Commit([&](auto &state) { state.esp.hitmarkerLife = hitmarkerLife; });
       settings.esp.hitmarkerLife = hitmarkerLife;
@@ -249,152 +253,212 @@ void RenderTraceCard(Config::GlobalSettings &settings) {
   UI::EndCard();
 }
 
-void RenderEffectsCard(Config::GlobalSettings &settings) {
-  if (!UI::BeginCard("ChamsFx")) {
-    return;
-  }
-
-  UI::SectionHeader("Effects", "Model materials, skeleton overlays and chams.");
+void RenderSkeletonCard(Config::GlobalSettings &settings) {
+  if (!UI::BeginCard("Skeleton")) return;
+  UI::SectionHeader("Skeleton");
 
   bool showBones = settings.esp.showBones;
   if (UI::SettingToggle("Draw Skeleton", &showBones)) {
     Commit([&](auto &state) { state.esp.showBones = showBones; });
     settings.esp.showBones = showBones;
   }
-
   if (settings.esp.showBones) {
-    float boneColor[4];
-    CopyColor(boneColor, settings.esp.boneColor);
-    if (UI::ColorRow("Bone Color", boneColor)) {
-      Commit([&](auto &state) { CopyColor(state.esp.boneColor, boneColor); });
-      CopyColor(settings.esp.boneColor, boneColor);
+    if (UI::ColorRow("Bone Color", settings.esp.boneColor)) {
+      Commit([&](auto &state) { CopyColor(state.esp.boneColor, settings.esp.boneColor); });
     }
-
-    bool skeletonOutline = settings.esp.skeletonOutline;
-    if (UI::SettingToggle("Outline", &skeletonOutline)) {
-      Commit([&](auto &state) {
-        state.esp.skeletonOutline = skeletonOutline;
-      });
-      settings.esp.skeletonOutline = skeletonOutline;
+    if (UI::SettingToggle("Outline", &settings.esp.skeletonOutline)) {
+      Commit([&](auto &state) { state.esp.skeletonOutline = settings.esp.skeletonOutline; });
     }
-
-    float skeletonMaxDistance = settings.esp.skeletonMaxDistance;
-    if (ImGui::SliderFloat("Skeleton Distance", &skeletonMaxDistance, 0.0f,
-                           200.0f, skeletonMaxDistance <= 0.0f ? "Unlimited"
-                                                                 : "%.0f m")) {
-      Commit([&](auto &state) {
-        state.esp.skeletonMaxDistance = skeletonMaxDistance;
-      });
-      settings.esp.skeletonMaxDistance = skeletonMaxDistance;
-    }
-  }
-
-  bool chamsEnabled = settings.chams.enabled;
-  if (UI::SettingToggle("Chams", &chamsEnabled)) {
-    Commit([&](auto &state) { state.chams.enabled = chamsEnabled; });
-    settings.chams.enabled = chamsEnabled;
-  }
-
-  if (settings.chams.enabled) {
-    bool chamsShowTeammates = settings.chams.showTeammates;
-    if (UI::SettingToggle("Team Chams", &chamsShowTeammates)) {
-      Commit([&](auto &state) {
-        state.chams.showTeammates = chamsShowTeammates;
-      });
-      settings.chams.showTeammates = chamsShowTeammates;
-    }
-
-    bool chamsVisibleCheck = settings.chams.visibleCheck;
-    if (UI::SettingToggle("Visible Check", &chamsVisibleCheck)) {
-      Commit([&](auto &state) { state.chams.visibleCheck = chamsVisibleCheck; });
-      settings.chams.visibleCheck = chamsVisibleCheck;
-    }
-
-    const char *materialItems[] = {"Flat", "Shaded", "Rim"};
-    int materialType = settings.chams.materialType;
-    if (ImGui::Combo("Material", &materialType, materialItems, 3)) {
-      Commit([&](auto &state) { state.chams.materialType = materialType; });
-      settings.chams.materialType = materialType;
-    }
-
-    float chamsAlpha = settings.chams.alpha;
-    if (ImGui::SliderFloat("Alpha", &chamsAlpha, 0.10f, 1.0f, "%.2f")) {
-      Commit([&](auto &state) { state.chams.alpha = chamsAlpha; });
-      settings.chams.alpha = chamsAlpha;
-    }
-
-    bool chamsWireframe = settings.chams.wireframe;
-    if (UI::SettingToggle("Wireframe", &chamsWireframe)) {
-      Commit([&](auto &state) { state.chams.wireframe = chamsWireframe; });
-      settings.chams.wireframe = chamsWireframe;
+    auto &distance = settings.esp.skeletonMaxDistance;
+    if (UI::SliderFloat("Skeleton Distance", &distance, 0.0f, 200.0f,
+                        distance <= 0.0f ? "Unlimited" : "%.0f m")) {
+      Commit([&](auto &state) { state.esp.skeletonMaxDistance = distance; });
     }
   }
 
   UI::EndCard();
 }
 
-void RenderEffectColorsCard(Config::GlobalSettings &settings) {
-  if (!UI::BeginCard("EffectColors")) {
+void RenderChamsCard(Features::ChamsConfig &chams) {
+  if (!UI::BeginCard("Chams")) return;
+
+  using Features::ChamsConfig;
+  const auto toggle = [&](const char *label, bool ChamsConfig::*field) {
+    if (UI::SettingToggle(label, &(chams.*field))) {
+      Commit([&](auto &state) { state.chams.*field = chams.*field; });
+    }
+  };
+  const auto choice = [&](const char *label, int ChamsConfig::*field, const auto &items) {
+    if (UI::Combo(label, &(chams.*field), items, static_cast<int>(std::size(items)))) {
+      Commit([&](auto &state) { state.chams.*field = chams.*field; });
+    }
+  };
+  const auto slider = [&](const char *label, float ChamsConfig::*field,
+                          float min, float max, const char *format) {
+    if (UI::SliderFloat(label, &(chams.*field), min, max, format)) {
+      Commit([&](auto &state) { state.chams.*field = chams.*field; });
+    }
+  };
+  const auto color = [&](const char *label, float (ChamsConfig::*field)[4]) {
+    if (UI::ColorRow(label, chams.*field)) {
+      Commit([&](auto &state) { CopyColor(state.chams.*field, chams.*field); });
+    }
+  };
+
+  toggle("Chams", &ChamsConfig::enabled);
+  if (!chams.enabled) {
+    UI::EndCard();
     return;
   }
+  toggle("Team Chams", &ChamsConfig::showTeammates);
+  toggle("Map Occlusion", &ChamsConfig::mapOcclusion);
+  if (chams.mapOcclusion) {
+    slider("Occlusion Bias", &ChamsConfig::mapOcclusionBias, 0.0f, 16.0f, "%.1f u");
+  }
+  toggle("Visibility Fallback", &ChamsConfig::visibleCheck);
+  const bool hasHiddenColor = chams.mapOcclusion || chams.visibleCheck;
 
-  UI::SectionHeader("Material Colors",
-                    "Per-team material colors and off-screen cues.");
+  static int section = 0;
+  constexpr const char *sections[] = {"Surface", "Edges", "Particles"};
+  const float gap = ImGui::GetStyle().ItemSpacing.x;
+  const float width = std::max(1.0f, (ImGui::GetContentRegionAvail().x - gap * 2.0f) / 3.0f);
+  for (int i = 0; i < static_cast<int>(std::size(sections)); ++i) {
+    if (i > 0) ImGui::SameLine();
+    if (UI::Pill(sections[i], section == i, {width, UI::Px(31.0f)})) section = i;
+  }
+  ImGui::Spacing();
 
-  if (settings.chams.enabled) {
-    float enemyChamsColor[4];
-    CopyColor(enemyChamsColor, settings.chams.fillColor);
-    if (UI::ColorRow(settings.chams.visibleCheck ? "Enemy Visible"
-                                                 : "Enemy Fill",
-                     enemyChamsColor)) {
-      Commit([&](auto &state) {
-        CopyColor(state.chams.fillColor, enemyChamsColor);
-      });
-      CopyColor(settings.chams.fillColor, enemyChamsColor);
+  if (section == 0) {
+    choice("Material", &ChamsConfig::materialType, Features::kChamsMaterials);
+    if (chams.materialType != 0) {
+      slider("Material Strength", &ChamsConfig::materialStrength, 0.0f, 1.0f, "%.2f");
     }
-
-    float teamChamsColor[4];
-    CopyColor(teamChamsColor, settings.chams.fillColorTeam);
-    if (UI::ColorRow(settings.chams.visibleCheck ? "Team Visible" : "Team Fill",
-                     teamChamsColor)) {
-      Commit([&](auto &state) {
-        CopyColor(state.chams.fillColorTeam, teamChamsColor);
-      });
-      CopyColor(settings.chams.fillColorTeam, teamChamsColor);
+    choice("Palette", &ChamsConfig::palette, Features::kChamsPalettes);
+    if (chams.palette != 0) {
+      slider("Palette Strength", &ChamsConfig::paletteStrength, 0.0f, 1.0f, "%.2f");
     }
+    if (chams.palette != 0 && chams.palette != 6) {
+      choice("Gradient Direction", &ChamsConfig::gradientDirection,
+             Features::kChamsGradientDirections);
+      toggle("Reverse Gradient", &ChamsConfig::reverseGradient);
+    }
+    slider("Opacity", &ChamsConfig::alpha, 0.10f, 1.0f, "%.2f");
+    slider("Animation Speed", &ChamsConfig::animationSpeed, 0.2f, 3.0f, "%.1fx");
 
-    if (settings.chams.visibleCheck) {
-      float enemyHiddenColor[4];
-      CopyColor(enemyHiddenColor, settings.chams.hiddenColor);
-      if (UI::ColorRow("Enemy Hidden", enemyHiddenColor)) {
-        Commit([&](auto &state) {
-          CopyColor(state.chams.hiddenColor, enemyHiddenColor);
-        });
-        CopyColor(settings.chams.hiddenColor, enemyHiddenColor);
+    ImGui::Spacing();
+    if (chams.palette == 1) color("Gradient End", &ChamsConfig::gradientColor);
+    color(hasHiddenColor ? "Enemy Visible" : "Enemy Color", &ChamsConfig::fillColor);
+    color(hasHiddenColor ? "Team Visible" : "Team Color", &ChamsConfig::fillColorTeam);
+    if (hasHiddenColor) {
+      color("Enemy Hidden", &ChamsConfig::hiddenColor);
+      color("Team Hidden", &ChamsConfig::hiddenColorTeam);
+    }
+  } else if (section == 1) {
+    choice("Glow", &ChamsConfig::glow, Features::kChamsGlowModes);
+    if (chams.glow != 0) {
+      slider("Glow Radius", &ChamsConfig::glowRadius, 0.02f, 0.40f, "%.2f m");
+      slider("Glow Strength", &ChamsConfig::glowStrength, 0.15f, 1.5f, "%.2f");
+      if (chams.glow >= 2) {
+        slider("Inner Glow", &ChamsConfig::glowRim, 0.0f, 1.5f, "%.2f");
       }
-
-      float teamHiddenColor[4];
-      CopyColor(teamHiddenColor, settings.chams.hiddenColorTeam);
-      if (UI::ColorRow("Team Hidden", teamHiddenColor)) {
-        Commit([&](auto &state) {
-          CopyColor(state.chams.hiddenColorTeam, teamHiddenColor);
-        });
-        CopyColor(settings.chams.hiddenColorTeam, teamHiddenColor);
-      }
     }
 
-    float chamsWireColor[4];
-    CopyColor(chamsWireColor, settings.chams.wireColor);
-    if (UI::ColorRow("Wire Color", chamsWireColor)) {
-      Commit([&](auto &state) {
-        CopyColor(state.chams.wireColor, chamsWireColor);
-      });
-      CopyColor(settings.chams.wireColor, chamsWireColor);
+    ImGui::Spacing();
+    toggle("Outline", &ChamsConfig::outline);
+    if (chams.outline) {
+      slider("Outline Width", &ChamsConfig::outlineWidth, 1.0f, 10.0f, "%.0f px");
+      if (UI::SliderFloat("Outline Opacity", &chams.outlineColor[3], 0.0f, 1.0f, "%.2f")) {
+        Commit([&](auto &state) { state.chams.outlineColor[3] = chams.outlineColor[3]; });
+      }
+      color("Outline Color", &ChamsConfig::outlineColor);
+    }
+
+    ImGui::Spacing();
+    toggle("Wireframe", &ChamsConfig::wireframe);
+    if (chams.wireframe) {
+      slider("Wireframe Opacity", &ChamsConfig::wireAmount, 0.0f, 1.0f, "%.2f");
+      color("Wire Color", &ChamsConfig::wireColor);
     }
   } else {
-    UI::HelpText("Enable Chams to tune material colors.");
+    choice("Death Effect", &ChamsConfig::deathEffect, Features::kChamsDeathModes);
+    if (chams.deathEffect != 0) {
+      slider("Duration", &ChamsConfig::deathDuration, 0.6f, 2.5f, "%.1f s");
+      if (UI::SliderInt("Particle Count", &chams.particleCount, Features::kChamsMinParticles,
+                        Features::kChamsMaxParticles)) {
+        Commit([&](auto &state) { state.chams.particleCount = chams.particleCount; });
+      }
+      slider("Particle Size", &ChamsConfig::particleSize, 0.45f, 2.0f, "%.2fx");
+      slider("Spread", &ChamsConfig::particleSpread, 0.35f, 2.0f, "%.2fx");
+    }
   }
 
+  UI::EndCard();
+}
+
+void RenderChamsPreviewCard(const Features::ChamsConfig &settings) {
+  if (!settings.enabled || !UI::BeginCard("ChamsPreview")) return;
+  UI::SectionHeader("Chams Preview");
+  static int sample = 0;
+  static float yaw = 0.0f;
+  static float pitch = 0.0f;
+  constexpr const char *samples[] = {"Enemy", "Team", "Enemy Hidden", "Team Hidden"};
+  const bool hasHiddenColor = settings.mapOcclusion || settings.visibleCheck;
+  if (!hasHiddenColor) sample %= 2;
+  UI::Combo("Sample", &sample, samples, hasHiddenColor ? 4 : 2);
+  constexpr const char *playLabel = "Play Death Effect";
+  const float playWidth = std::min(ImGui::GetContentRegionAvail().x,
+                                   ImGui::CalcTextSize(playLabel).x + UI::Px(24.0f));
+  const bool playDeath = settings.deathEffect != 0 && playWidth > 0.0f &&
+      UI::Pill(playLabel, false, {playWidth, UI::Px(28.0f)});
+
+  const float available = ImGui::GetContentRegionAvail().x;
+  const float width = std::min(available, UI::Px(312.0f));
+  if (width > 0) {
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (available - width) * 0.5f);
+    const ImVec2 size{width, width * 1.10f};
+    ImGui::InvisibleButton("##ChamsModel", size);
+    const bool dragging = ImGui::IsItemActive();
+    const bool hovered = ImGui::IsItemHovered();
+    if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+      yaw = pitch = 0.0f;
+    } else if (dragging && !ImGui::IsItemActivated()) {
+      const auto delta = ImGui::GetIO().MouseDelta;
+      const float speed = 0.012f / UI::Px(1.0f);
+      yaw = std::remainder(yaw + delta.x * speed, 2.0f * std::numbers::pi_v<float>);
+      pitch = std::clamp(pitch + delta.y * speed, -0.60f, 0.60f);
+    }
+
+    if (playDeath || ImGui::IsItemVisible()) {
+      auto *chams = dynamic_cast<Features::Chams *>(Features::FeatureManager::GetFeature("Chams"));
+      const Features::ChamsPreviewOptions options{
+          .displayWidth = width, .yaw = yaw, .pitch = pitch, .teammate = sample % 2 == 1,
+          .spotted = sample < 2, .playDeath = playDeath};
+      auto *image = chams ? chams->RenderPreview(settings, options) : nullptr;
+      if (image) {
+        ImGui::GetWindowDrawList()->AddImage(reinterpret_cast<ImTextureID>(image),
+            ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), {0, 0}, {1, 1},
+            ImGui::GetColorU32(ImVec4{1, 1, 1, 1}));
+        if (dragging || hovered) {
+          ImGui::SetMouseCursor(dragging ? ImGuiMouseCursor_ResizeAll : ImGuiMouseCursor_Hand);
+        }
+        if (!dragging) ImGui::SetItemTooltip("Drag to rotate. Double-click to reset.");
+      } else {
+        const auto min = ImGui::GetItemRectMin();
+        const auto max = ImGui::GetItemRectMax();
+        constexpr const char *message = "Model preview unavailable";
+        const auto text = ImGui::CalcTextSize(message);
+        const ImVec2 pos{std::max(min.x, (min.x + max.x - text.x) * 0.5f),
+                        (min.y + max.y - text.y) * 0.5f};
+        ImGui::GetWindowDrawList()->AddText(pos, ImGui::GetColorU32(ImGuiCol_TextDisabled), message);
+      }
+    }
+  }
+  UI::EndCard();
+}
+
+void RenderScreenEffectsCard(Config::GlobalSettings &settings) {
+  if (!UI::BeginCard("ScreenEffects")) return;
+  UI::SectionHeader("Screen");
   bool frustumCullingEnabled = settings.esp.frustumCullingEnabled;
   if (UI::SettingToggle("Frustum Culling", &frustumCullingEnabled)) {
     Commit([&](auto &state) {
@@ -433,7 +497,8 @@ void RenderTabVisuals(int subTab) {
       if (subTab == 0) {
         RenderPlayerEspCard(settings);
       } else {
-        RenderEffectsCard(settings);
+        RenderChamsCard(settings.chams);
+        RenderSkeletonCard(settings);
       }
       },
       [&] {
@@ -441,7 +506,8 @@ void RenderTabVisuals(int subTab) {
         RenderVisibilityCard(settings);
         RenderTraceCard(settings);
       } else {
-        RenderEffectColorsCard(settings);
+        RenderChamsPreviewCard(settings.chams);
+        RenderScreenEffectsCard(settings);
       }
       });
 }

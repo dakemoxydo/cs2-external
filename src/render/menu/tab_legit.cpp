@@ -35,26 +35,26 @@ void RenderAimbotCoreCard(Config::GlobalSettings &settings) {
 
   if (settings.aimbot.enabled) {
     float fov = settings.aimbot.fov;
-    if (ImGui::SliderFloat("Aim FOV", &fov, 1.0f, 30.0f, "%.1f deg")) {
+    if (UI::SliderFloat("Aim FOV", &fov, 1.0f, 30.0f, "%.1f deg")) {
       Commit([&](auto &state) { state.aimbot.fov = fov; });
       settings.aimbot.fov = fov;
     }
 
     float smooth = settings.aimbot.smooth;
-    if (ImGui::SliderFloat("Aim Smooth", &smooth, 1.0f, 20.0f, "%.1f")) {
+    if (UI::SliderFloat("Aim Smooth", &smooth, 1.0f, 20.0f, "%.1f")) {
       Commit([&](auto &state) { state.aimbot.smooth = smooth; });
       settings.aimbot.smooth = smooth;
     }
 
     float sensitivity = settings.aimbot.sensitivity;
-    if (ImGui::SliderFloat("Sensitivity", &sensitivity, 0.10f, 10.0f,
+    if (UI::SliderFloat("Sensitivity", &sensitivity, 0.10f, 10.0f,
                            "%.2f")) {
       Commit([&](auto &state) { state.aimbot.sensitivity = sensitivity; });
       settings.aimbot.sensitivity = sensitivity;
     }
 
     float jitter = settings.aimbot.jitter;
-    if (ImGui::SliderFloat("Jitter", &jitter, 0.0f, 0.15f, "%.3f")) {
+    if (UI::SliderFloat("Jitter", &jitter, 0.0f, 0.15f, "%.3f")) {
       Commit([&](auto &state) { state.aimbot.jitter = jitter; });
       settings.aimbot.jitter = jitter;
     }
@@ -80,7 +80,7 @@ void RenderAimbotRulesCard(Config::GlobalSettings &settings) {
     }
   }
 
-  if (ImGui::Combo("Target Bone", &selectedBone, bones, 4)) {
+  if (UI::Combo("Target Bone", &selectedBone, bones, 4)) {
     const int targetBone = boneValues[selectedBone];
     Commit([&](auto &state) { state.aimbot.targetBone = targetBone; });
     settings.aimbot.targetBone = targetBone;
@@ -140,7 +140,7 @@ void RenderTriggerbotCard(Config::GlobalSettings &settings) {
 
   if (settings.triggerbot.enabled) {
     int minDelay = settings.triggerbot.delayMin;
-    if (ImGui::SliderInt("Min Delay", &minDelay, 0, 150, "%d ms")) {
+    if (UI::SliderInt("Min Delay", &minDelay, 0, 150, "%d ms")) {
       const int clampedMax = (std::max)(settings.triggerbot.delayMax, minDelay);
       Commit([&](auto &state) {
         state.triggerbot.delayMin = minDelay;
@@ -151,7 +151,7 @@ void RenderTriggerbotCard(Config::GlobalSettings &settings) {
     }
 
     int maxDelay = settings.triggerbot.delayMax;
-    if (ImGui::SliderInt("Max Delay", &maxDelay, settings.triggerbot.delayMin,
+    if (UI::SliderInt("Max Delay", &maxDelay, settings.triggerbot.delayMin,
                          300, "%d ms")) {
       Commit([&](auto &state) { state.triggerbot.delayMax = maxDelay; });
       settings.triggerbot.delayMax = maxDelay;
@@ -210,14 +210,14 @@ void RenderRcsCoreCard(Config::GlobalSettings &settings) {
     }
 
     float pitchStrength = settings.rcs.pitchStrength;
-    if (ImGui::SliderFloat("Pitch Strength", &pitchStrength, 0.0f, 2.0f,
+    if (UI::SliderFloat("Pitch Strength", &pitchStrength, 0.0f, 2.0f,
                            "%.2f")) {
       Commit([&](auto &state) { state.rcs.pitchStrength = pitchStrength; });
       settings.rcs.pitchStrength = pitchStrength;
     }
 
     float yawStrength = settings.rcs.yawStrength;
-    if (ImGui::SliderFloat("Yaw Strength", &yawStrength, 0.0f, 2.0f,
+    if (UI::SliderFloat("Yaw Strength", &yawStrength, 0.0f, 2.0f,
                            "%.2f")) {
       Commit([&](auto &state) { state.rcs.yawStrength = yawStrength; });
       settings.rcs.yawStrength = yawStrength;
@@ -236,13 +236,13 @@ void RenderRcsResponseCard(Config::GlobalSettings &settings) {
 
   if (settings.rcs.enabled) {
     float smooth = settings.rcs.smooth;
-    if (ImGui::SliderFloat("Smooth", &smooth, 1.0f, 100.0f, "%.1f")) {
+    if (UI::SliderFloat("Smooth", &smooth, 1.0f, 100.0f, "%.1f")) {
       Commit([&](auto &state) { state.rcs.smooth = smooth; });
       settings.rcs.smooth = smooth;
     }
 
     int startBullet = settings.rcs.startBullet;
-    if (ImGui::SliderInt("Start Bullet", &startBullet, 1, 10)) {
+    if (UI::SliderInt("Start Bullet", &startBullet, 1, 10)) {
       Commit([&](auto &state) { state.rcs.startBullet = startBullet; });
       settings.rcs.startBullet = startBullet;
     }

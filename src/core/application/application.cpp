@@ -21,6 +21,8 @@
 #include "render/overlay/overlay.h"
 #include "render/renderer/imgui_manager.h"
 #include "render/renderer/renderer.h"
+#include "ui/appearance.h"
+#include "render/menu/menu_theme.h"
 #include "utils/logger.h"
 
 #include <algorithm>
@@ -30,6 +32,8 @@
 #include <shared_mutex>
 
 namespace Core {
+
+using Genesis::OverlayPhase;
 
 namespace {
 
@@ -52,7 +56,17 @@ bool IsForegroundGameWindow(HWND game) {
 
 } // namespace
 
-Application::Application(HANDLE stopEvent) : stopEvent_(stopEvent) {}
+Application::Application(HANDLE stopEvent, Genesis::OverlayPhaseChannel *phaseChannel)
+    : stopEvent_(stopEvent), phaseChannel_(phaseChannel) {}
+
+void Application::ReportPhase(OverlayPhase phase) {
+    if (phase_ == phase) return;
+    phase_ = phase;
+    if (phaseChannel_) phaseChannel_->Publish(phase);
+    if (phase == OverlayPhase::Ready) {
+        Utils::Logger::Info("Overlay ready. Press [INSERT] to toggle the menu.");
+    }
+}
 
 bool Application::StopRequested() const {
     return stopEvent_ && WaitForSingleObject(stopEvent_, 0) == WAIT_OBJECT_0;
@@ -116,13 +130,16 @@ bool Application::Initialize() {
         Utils::Logger::Warn("Config load failed: %s", configError.c_str());
         std::cout << "[App] Config load failed: " << configError << "\n";
     }
+    Genesis::SharedAppearance().ImportLegacyTheme(Config::ReadSettings([](const auto &settings) {
+        return Render::ThemeForPreset(settings.misc.menuTheme);
+    }));
 
     if (!InitializeRendering()) {
         Utils::Logger::Info("Overlay unavailable at startup; will retry");
     }
 
     Utils::Logger::Info("Features initialized & config loaded");
-    Utils::Logger::Info("Engine running. Press [INSERT] to toggle Menu");
+    Utils::Logger::Info("Engine initialized");
     std::cout << "[App] Initialize() SUCCESS\n";
 
     return true;
@@ -139,14 +156,30 @@ bool Application::InitializeRendering() {
     if (Render::Overlay::GetWindowHandle()) {
         Render::Overlay::Destroy();
     }
-    if (!Render::Overlay::Create()) {
+    const auto created = Render::Overlay::Create();
+    if (created == Render::Overlay::CreateResult::WaitingForWindow) {
+        ReportPhase(OverlayPhase::WaitingForWindow);
         return false;
     }
+    if (created == Render::Overlay::CreateResult::Failed) {
+        if (phase_ != OverlayPhase::GraphicsError) {
+            Utils::Logger::Error("Could not create the overlay window");
+        }
+        ReportPhase(OverlayPhase::GraphicsError);
+        return false;
+    }
+    // Keep an actionable error visible during retries.
+    if (phase_ != OverlayPhase::GraphicsError) ReportPhase(OverlayPhase::PreparingGraphics);
     if (!Render::Renderer::Init(Render::Overlay::GetWindowHandle())) {
+        ReportPhase(OverlayPhase::GraphicsError);
         Render::Overlay::Destroy();
         return false;
     }
     if (!Render::ImGuiManager::Init()) {
+        if (phase_ != OverlayPhase::GraphicsError) {
+            Utils::Logger::Error("Could not initialize the overlay interface");
+        }
+        ReportPhase(OverlayPhase::GraphicsError);
         Render::ImGuiManager::Shutdown();
         Render::Renderer::Shutdown();
         Render::Overlay::Destroy();
@@ -164,6 +197,7 @@ bool Application::InitializeRendering() {
 }
 
 bool Application::RecoverRendering() {
+    ReportPhase(OverlayPhase::RecoveringGraphics);
     Render::ImGuiManager::Shutdown();
     Render::Renderer::Shutdown();
     if (Render::Renderer::Init(Render::Overlay::GetWindowHandle()) &&
@@ -171,13 +205,14 @@ bool Application::RecoverRendering() {
         return true;
     }
     Utils::Logger::Error("Renderer recovery failed; stopping application");
+    ReportPhase(OverlayPhase::GraphicsFailed);
     state_.running = false;
     return false;
 }
 
-void Application::Run() {
+bool Application::Run() {
     memoryThread_ = std::thread(&Application::MemoryThreadLoop, this);
-    RenderLoop();
+    return RenderLoop();
 }
 
 void Application::SetGameUpdatesNeeded(bool needed) {
@@ -290,7 +325,7 @@ void Application::MemoryThreadLoop() {
     }
 }
 
-void Application::RenderLoop() {
+bool Application::RenderLoop() {
     try {
         Core::FramePacer pacer;
 
@@ -328,7 +363,16 @@ void Application::RenderLoop() {
             }
 
             const auto window = Render::Overlay::UpdatePosition();
-            if (window == Render::Overlay::WindowState::Unavailable) {
+            if (window == Render::Overlay::WindowState::Unavailable ||
+                window == Render::Overlay::WindowState::PositionFailed) {
+                if (window == Render::Overlay::WindowState::PositionFailed) {
+                    if (phase_ != OverlayPhase::GraphicsError) {
+                        Utils::Logger::Error("Could not position the overlay window");
+                    }
+                    ReportPhase(OverlayPhase::GraphicsError);
+                } else {
+                    ReportPhase(OverlayPhase::WaitingForWindow);
+                }
                 pendingMenuWindow_ = nullptr;
                 pendingMenuRestore_ = nullptr;
                 closeOnEscapeRelease_ = false;
@@ -350,12 +394,12 @@ void Application::RenderLoop() {
             ProcessInput(overlayEscapePressed);
 
             const bool espEnabled = frameSettings.esp.enabled;
-            GameManager::EnableBoneRead((espEnabled && frameSettings.esp.showBones) ||
-                                        frameSettings.aimbot.enabled);
+            GameManager::EnableBoneRead(frameSettings.aimbot.enabled);
+            GameManager::EnableSkeletonRead(espEnabled && frameSettings.esp.showBones);
             GameManager::EnableChamsRead(frameSettings.chams.enabled);
             GameManager::EnableWeaponRead(espEnabled && frameSettings.esp.showWeapon);
 
-            if (Render::Menu::IsOpen() || Features::FeatureManager::HasEnabledFeatures()) {
+            if (Render::Menu::NeedsRender() || Features::FeatureManager::HasEnabledFeatures()) {
                 const auto gameSnapshot = GameManager::GetSnapshot();
                 const Features::FeatureFrame featureFrame{*gameSnapshot, frameSettings};
                 Features::FeatureManager::UpdateAll(featureFrame);
@@ -372,6 +416,7 @@ void Application::RenderLoop() {
                 pacer.PaceTo(frameStart, std::chrono::milliseconds(50));
                 continue;
             }
+            ReportPhase(OverlayPhase::Ready);
 
             int fps = frameSettings.performance.fpsLimit;
             if (fps <= 0) fps = Constants::DEFAULT_FPS_LIMIT;
@@ -380,11 +425,14 @@ void Application::RenderLoop() {
         }
     } catch (const std::exception& e) {
         Utils::Logger::Error("RenderLoop exception: %s", e.what());
+        ReportPhase(OverlayPhase::RuntimeFailed);
     } catch (...) {
         Utils::Logger::Error("RenderLoop unknown exception");
+        ReportPhase(OverlayPhase::RuntimeFailed);
     }
 
     Shutdown();
+    return phase_ != OverlayPhase::GraphicsFailed && phase_ != OverlayPhase::RuntimeFailed;
 }
 
 void Application::ProcessInput(bool overlayEscapePressed) {
@@ -415,7 +463,9 @@ void Application::ProcessInput(bool overlayEscapePressed) {
     }
 
     if (menuOpen) {
-        if (foreground != overlay) {
+        if (Render::Menu::ConsumeCloseRequest()) {
+            closeOnEscapeRelease_ = true;
+        } else if (foreground != overlay) {
             closeOnEscapeRelease_ = false;
         } else if (escapePressed || overlayEscapePressed) {
             closeOnEscapeRelease_ = true;

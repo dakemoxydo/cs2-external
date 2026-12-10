@@ -2,36 +2,43 @@
 #include <imgui.h>
 
 namespace UI {
+
+enum class Icon { None, Layers, World, Combat, Tools, Settings };
+
+void Configure(float scale, bool animate);
+float Px(float units);
+
 template <typename Left, typename Right>
 void SettingsColumns(Left left, Right right) {
-  const float width = ImGui::GetContentRegionAvail().x;
-  const float gap = ImGui::GetStyle().ItemSpacing.x;
-  const bool twoColumns = width >= 620.0f;
-  if (ImGui::BeginChild("SettingsLeft", ImVec2(twoColumns ? (width - gap) * 0.5f : 0.0f, 0.0f))) {
+  if (ImGui::GetContentRegionAvail().x < Px(608.0f)) {
     left();
-    if (!twoColumns) {
-      right();
-    }
+    right();
+    return;
   }
-  ImGui::EndChild();
-  if (twoColumns) {
-    ImGui::SameLine(0.0f, gap);
-    if (ImGui::BeginChild("SettingsRight")) {
-      right();
-    }
-    ImGui::EndChild();
+  ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, {Px(6.0f), 0.0f});
+  if (ImGui::BeginTable("SettingsColumns", 2, ImGuiTableFlags_SizingStretchSame |
+        ImGuiTableFlags_NoPadOuterX | ImGuiTableFlags_NoSavedSettings)) {
+    ImGui::TableNextColumn();
+    left();
+    ImGui::TableNextColumn();
+    right();
+    ImGui::EndTable();
   }
+  ImGui::PopStyleVar();
 }
 
-bool BeginCard(const char *id, ImVec2 size = ImVec2(0, 0));
+bool Pill(const char *label, bool selected, ImVec2 size, Icon icon = Icon::None);
+bool BeginCard(const char *id);
 void EndCard();
 void SectionHeader(const char *title, const char *description = nullptr);
 void HelpText(const char *text);
-bool NavTile(const char *title, bool selected, float height = 64.0f);
-float GetStatChipWidth(const char *value);
-void StatChip(const char *label, const char *value);
 bool ColorRow(const char *label, float *color);
 bool SettingToggle(const char *label, bool *value);
-bool SettingColor(const char *label, float *color);
-bool SettingHotkey(const char *label, int &keyTarget);
+bool SettingHotkey(const char *label, int &key);
+bool SliderFloat(const char *label, float *value, float min, float max, const char *format = "%.3f");
+bool SliderInt(const char *label, int *value, int min, int max, const char *format = "%d");
+bool Combo(const char *label, int *value, const char *const *items, int count);
+bool InputText(const char *label, char *value, size_t capacity);
+void CancelHotkeyCapture();
+
 } // namespace UI

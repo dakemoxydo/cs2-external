@@ -9,10 +9,14 @@ namespace {
 
 using Features::ChamsPose::BindPositions;
 using Features::ChamsPose::BoneMatrix3x4;
+using Features::ChamsPose::BuildAgentSkinMatrices;
 using Features::ChamsPose::BuildSkinMatrices;
 using Features::ChamsPose::kBodyBones;
 using Features::ChamsPose::ModelBoneOrder;
+using Features::ChamsPose::ResolveSkeleton;
 using Features::ChamsPose::SkinMatrices;
+using Features::ChamsPose::SkinJoint;
+using Features::ChamsPose::WorldModelBoneIndex;
 
 void Require(bool condition, std::string_view message) {
   if (!condition) {
@@ -89,6 +93,51 @@ void CheckRigid(const SkinMatrices &skin) {
   }
 }
 
+void CheckLiveRotations(const BindPositions &bind, const BoneMatrix3x4 &turn,
+                        const SDK::Vector3 &origin) {
+  const auto modelOrder = PlayerGlbOrder();
+  std::array<SDK::BoneTransform, SDK::kWorldModelPoseSize> transforms{};
+  std::array<SkinJoint, BONE_COUNT> rig{};
+  for (const auto &bone : kBodyBones) {
+    const auto &point = bind[bone.index];
+    auto &joint = rig[modelOrder[bone.index]];
+    joint.worldIndex = WorldModelBoneIndex(bone.name);
+    Require(joint.worldIndex >= 0, "missing world skeleton joint");
+    joint.bodyAnchor = bone.index;
+    joint.bindOrigin = point;
+    joint.inverseBind = BoneMatrix3x4::Identity();
+    joint.inverseBind.SetOrigin({-point.x, -point.y, -point.z});
+    if (bone.parent >= 0) joint.parent = modelOrder[bone.parent];
+    auto &live = transforms[joint.worldIndex];
+    live.position = turn.TransformPoint(point);
+    live.qz = live.qw = std::sqrt(0.5f);
+  }
+  for (const int body : {BONE_HAND_L, BONE_ANKLE_R}) {
+    auto &live = transforms[rig[modelOrder[body]].worldIndex];
+    live.qx = live.qy = live.qz = live.qw = 0.5f;
+  }
+  BindPositions positions;
+  for (size_t i = 0; i < positions.size(); ++i) positions[i] = transforms[i].position;
+  SkinMatrices skin{};
+  Require(BuildAgentSkinMatrices(bind, modelOrder, rig, positions,
+                                 std::span(transforms).first(28), origin, skin),
+          "Low-LOD pose did not preserve live rotations");
+  for (const int body : {BONE_HAND_L, BONE_ANKLE_R}) {
+    const auto &anchor = bind[body];
+    const int slot = modelOrder[body];
+    const auto live = transforms[rig[slot].worldIndex].position;
+    Require(Near(skin[slot].TransformPoint({anchor.x, anchor.y + 3.0f, anchor.z}),
+                 {live.x, live.y, live.z + 3.0f}, 0.005f),
+            "Wrist or ankle lost its own rotation");
+  }
+  transforms[rig[modelOrder[BONE_HAND_L]].worldIndex].qw = 0.0f;
+  transforms[rig[modelOrder[BONE_HAND_L]].worldIndex].qx = 0.0f;
+  transforms[rig[modelOrder[BONE_HAND_L]].worldIndex].qy = 0.0f;
+  transforms[rig[modelOrder[BONE_HAND_L]].worldIndex].qz = 0.0f;
+  Require(!BuildAgentSkinMatrices(bind, modelOrder, rig, positions, transforms, origin, skin),
+          "Invalid wrist rotation produced a live model");
+}
+
 } // namespace
 
 int main() {
@@ -97,6 +146,7 @@ int main() {
   const BoneMatrix3x4 world{{{0, -1, 0, origin.x},
                             {1, 0, 0, origin.y},
                             {0, 0, 1, origin.z}}};
+  CheckLiveRotations(bind, world, origin);
   auto positions = bind;
   for (auto &point : positions) {
     point = world.TransformPoint(point);
@@ -203,12 +253,15 @@ int main() {
 
   const auto verifyLayout = [&](std::span<const SDK::Vector3> raw) {
     const auto mapped = BuildSkinMatrices(bind, raw, origin, &order);
+    const auto skeleton = ResolveSkeleton(raw, origin);
     Require(mapped.has_value(), "Bone order did not produce a pose");
     CheckRigid(*mapped);
     for (const auto &bone : kBodyBones) {
       Require(Near((*mapped)[bone.index].TransformPoint(bind[bone.index]),
                    aimPose[bone.index], 0.02f),
               "Mapped body joint did not reach its live position");
+      Require(skeleton[bone.index] && Near(*skeleton[bone.index], aimPose[bone.index]),
+              "ESP skeleton used a joint from the wrong layout");
     }
   };
   verifyLayout(authored);
@@ -228,6 +281,14 @@ int main() {
   aimPose[BONE_ANKLE_L] = aimPose[BONE_HAND_L];
   aimPose[BONE_LEG_LO_R] = aimPose[BONE_HAND_R];
   aimPose[BONE_ANKLE_R] = aimPose[BONE_HAND_R];
+  const auto incomplete = ResolveSkeleton(aimPose, origin);
+  Require(incomplete[BONE_HEAD] && incomplete[BONE_HAND_L] &&
+              !incomplete[BONE_ANKLE_L] && !incomplete[BONE_LEG_LO_R] &&
+              !incomplete[BONE_ANKLE_R],
+          "ESP connected missing legs to weapon attachments");
+  for (const auto &joint : ResolveSkeleton({}, origin)) {
+    Require(!joint, "ESP invented a missing live joint");
+  }
   skin = BuildSkinMatrices(bind, aimPose, origin);
   Require(skin.has_value(), "Weapon samples dropped the model");
   CheckRigid(*skin);

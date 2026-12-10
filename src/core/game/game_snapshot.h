@@ -3,11 +3,18 @@
 #include "core/sdk/entity.h"
 #include "core/sdk/structs.h"
 
+#include <chrono>
 #include <cstdint>
 #include <string>
 #include <vector>
 
 namespace Core {
+
+struct PlayerDeath {
+  uint32_t pawnHandle;
+  uintptr_t address;
+  std::chrono::steady_clock::time_point time;
+};
 
 // Immutable frame data shared from the memory thread to rendering/features.
 struct GameSnapshot {
@@ -26,6 +33,7 @@ struct GameSnapshot {
   uint32_t localCrosshairHandle = 0;
   uintptr_t localPawn = 0;
   SDK::BombInfo bombInfo = {};
+  std::string mapName;
   std::string localWeaponName;
   float localWeaponRange = 0.0f;
   std::vector<SDK::BulletImpactInfo> localBulletImpacts;
@@ -34,6 +42,7 @@ struct GameSnapshot {
   std::vector<SDK::BulletTraceEvent> bulletTraceEvents;
   std::vector<SDK::HitEvent> hitEvents;
   std::vector<SDK::MovementAudioEvent> movementAudioEvents;
+  std::vector<PlayerDeath> playerDeaths;
 };
 
 } // namespace Core

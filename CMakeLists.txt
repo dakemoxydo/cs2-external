@@ -77,12 +77,14 @@ set(SOURCES
     src/render/draw/draw_list.cpp
     src/render/menu/menu.cpp
     src/render/menu/menu_theme.cpp
+    src/render/menu/player_preview.cpp
     src/render/menu/tab_legit.cpp
     src/render/menu/tab_misc.cpp
     src/render/menu/tab_settings.cpp
     src/render/menu/tab_visuals.cpp
     src/render/menu/tab_world.cpp
     src/render/menu/ui_components.cpp
+    src/render/model_preview.cpp
     src/render/overlay/overlay.cpp
     src/render/renderer/imgui_manager.cpp
     src/render/renderer/renderer.cpp
@@ -98,10 +100,19 @@ target_include_directories(genesis_imgui PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/${I
 target_link_libraries(genesis_imgui PUBLIC d3d11 d3dcompiler dwmapi gdi32)
 
 add_executable(cs2overlay ${SOURCES})
+add_library(genesis_glass STATIC src/ui/glass.cpp src/ui/appearance.cpp)
+set_target_properties(genesis_glass PROPERTIES
+    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
+target_compile_definitions(genesis_glass PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_link_libraries(genesis_glass PUBLIC genesis_imgui PRIVATE ole32 shell32 user32 windowscodecs)
+
 add_executable(GenesisLauncher WIN32
-    src/launcher/main.cpp src/launcher/session.cpp src/launcher/glass.cpp)
+    src/launcher/main.cpp
+    src/launcher/session.cpp
+)
 target_compile_definitions(GenesisLauncher PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
-target_link_libraries(GenesisLauncher PRIVATE genesis_imgui user32 ole32 dxgi windowscodecs)
+target_include_directories(GenesisLauncher PRIVATE src)
+target_link_libraries(GenesisLauncher PRIVATE genesis_glass user32 ole32 dxgi)
 # Keep build products apart from the Release directory installed by build.bat.
 set_target_properties(cs2overlay GenesisLauncher PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
@@ -115,6 +126,7 @@ target_compile_definitions(cs2overlay PRIVATE
 if(MSVC)
   target_compile_options(cs2overlay PRIVATE /W4 /utf-8 /permissive-)
   target_compile_options(GenesisLauncher PRIVATE /W4 /utf-8 /permissive-)
+  target_compile_options(genesis_glass PRIVATE /W4 /utf-8 /permissive-)
 endif()
 
 target_include_directories(cs2overlay PRIVATE
@@ -124,7 +136,7 @@ target_include_directories(cs2overlay PRIVATE
 )
 
 # Add minimal linking for windows
-target_link_libraries(cs2overlay PRIVATE genesis_imgui user32 dxgi winmm wininet ntdll psapi dxguid nlohmann_json::nlohmann_json)
+target_link_libraries(cs2overlay PRIVATE genesis_glass user32 dxgi dcomp winmm wininet ntdll psapi dxguid ole32 windowscodecs nlohmann_json::nlohmann_json)
 
 # ── Post-build: mutate EXE signature so each build has a unique SHA256 ──
 set(MUTATE_SCRIPT "${CMAKE_SOURCE_DIR}/scripts/mutate_signature.ps1")
@@ -142,6 +154,10 @@ endif()
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/assets/player_preview"
     DESTINATION assets COMPONENT PlayerPreviewAssets OPTIONAL
     FILES_MATCHING PATTERN "*.glb" PATTERN "catalog.json"
+)
+install(DIRECTORY "${CMAKE_SOURCE_DIR}/assets/maps"
+    DESTINATION assets COMPONENT MapAssets OPTIONAL
+    FILES_MATCHING PATTERN "*.glb"
 )
 install(TARGETS cs2overlay GenesisLauncher RUNTIME DESTINATION .)
 add_custom_command(TARGET GenesisLauncher POST_BUILD

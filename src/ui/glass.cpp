@@ -5,16 +5,41 @@
 #include <cstdint>
 #include <vector>
 
-namespace Launcher {
+namespace Genesis {
 namespace {
 
 using Microsoft::WRL::ComPtr;
 constexpr auto kDuration = std::chrono::milliseconds(320);
-constexpr Palette kPalettes[] = {
+constexpr std::array<Palette, ThemeWeights{}.size()> kPalettes{{
     {{0.29f, 0.34f, 0.42f, 1}, {0.82f, 0.87f, 0.95f, 1}, {0.025f, 0.030f, 0.045f, 1}},
     {{0.69f, 0.44f, 0.98f, 1}, {0.93f, 0.81f, 1.00f, 1}, {0.14f, 0.08f, 0.23f, 1}},
-    {{0.38f, 0.58f, 1.00f, 1}, {0.76f, 0.90f, 1.00f, 1}, {0.06f, 0.11f, 0.25f, 1}}
-};
+    {{0.38f, 0.58f, 1.00f, 1}, {0.76f, 0.90f, 1.00f, 1}, {0.06f, 0.11f, 0.25f, 1}},
+    {{0.88f, 0.38f, 0.49f, 1}, {1.00f, 0.82f, 0.87f, 1}, {0.21f, 0.07f, 0.11f, 1}},
+    {{0.23f, 0.72f, 0.82f, 1}, {0.73f, 0.96f, 1.00f, 1}, {0.036f, 0.15f, 0.20f, 1}},
+    {{0.86f, 0.65f, 0.36f, 1}, {1.00f, 0.90f, 0.71f, 1}, {0.20f, 0.11f, 0.055f, 1}},
+    {{0.36f, 0.75f, 0.54f, 1}, {0.78f, 1.00f, 0.87f, 1}, {0.04f, 0.16f, 0.11f, 1}},
+}};
+
+void TintPixel(std::uint8_t *pixel, Theme theme, const ImVec4 &accent) {
+    const float red = pixel[0];
+    const float green = pixel[1];
+    const float blue = pixel[2];
+    const float light = 0.21f * red + 0.48f * green + 0.31f * blue;
+    if (theme == Theme::Dark) {
+        pixel[0] = static_cast<std::uint8_t>(3 + 0.35f * light);
+        pixel[1] = static_cast<std::uint8_t>(4 + 0.38f * light);
+        pixel[2] = static_cast<std::uint8_t>(7 + 0.44f * light);
+    } else if (theme == Theme::Purple) {
+        pixel[0] = static_cast<std::uint8_t>(6 + 0.48f * blue + 0.36f * light);
+        pixel[1] = static_cast<std::uint8_t>(3 + 0.36f * green + 0.15f * light);
+        pixel[2] = static_cast<std::uint8_t>(10 + 0.74f * blue + 0.18f * light);
+    } else {
+        const float tone = 0.51f * light + 0.44f * blue;
+        pixel[0] = static_cast<std::uint8_t>(5 + tone * accent.x);
+        pixel[1] = static_cast<std::uint8_t>(5 + tone * accent.y);
+        pixel[2] = static_cast<std::uint8_t>(8 + tone * accent.z);
+    }
+}
 
 WICBitmapTransformOptions JpegOrientation(IWICBitmapFrameDecode &frame) {
     ComPtr<IWICMetadataQueryReader> metadata;
@@ -50,30 +75,19 @@ bool UploadThemes(ID3D11Device &device, IWICBitmapSource &source, UINT width, UI
     desc.SampleDesc.Count = 1;
     desc.Usage = D3D11_USAGE_IMMUTABLE;
     desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    for (const Theme theme : kThemes) {
+    for (size_t index = 0; index < textures.size(); ++index) {
+        const auto theme = static_cast<Theme>(index);
         auto pixels = original;
         if (theme != Theme::Blue) {
             for (size_t i = 0; i < pixels.size(); i += 4) {
-                const float red = pixels[i];
-                const float green = pixels[i + 1];
-                const float blue = pixels[i + 2];
-                const float light = 0.21f * red + 0.48f * green + 0.31f * blue;
-                if (theme == Theme::Dark) {
-                    pixels[i]     = static_cast<std::uint8_t>(3 + 0.35f * light);
-                    pixels[i + 1] = static_cast<std::uint8_t>(4 + 0.38f * light);
-                    pixels[i + 2] = static_cast<std::uint8_t>(7 + 0.44f * light);
-                } else {
-                    pixels[i]     = static_cast<std::uint8_t>(6 + 0.48f * blue + 0.36f * light);
-                    pixels[i + 1] = static_cast<std::uint8_t>(3 + 0.36f * green + 0.15f * light);
-                    pixels[i + 2] = static_cast<std::uint8_t>(10 + 0.74f * blue + 0.18f * light);
-                }
+                TintPixel(&pixels[i], theme, kPalettes[index].accent);
             }
         }
         D3D11_SUBRESOURCE_DATA data{pixels.data(), stride, 0};
         ComPtr<ID3D11Texture2D> texture;
         if (FAILED(device.CreateTexture2D(&desc, &data, &texture)) ||
             FAILED(device.CreateShaderResourceView(texture.Get(), nullptr,
-                                                    &textures[static_cast<size_t>(theme)]))) {
+                                                    &textures[index]))) {
             return false;
         }
     }
@@ -159,25 +173,85 @@ bool GlassBackground::Load(ID3D11Device &device, const std::filesystem::path &pa
     return uploadBlur(68, background_) && uploadBlur(15, chrome_);
 }
 
-void GlassBackground::Draw(ImDrawList &draw, ImVec2 window, ImVec2 min, ImVec2 max,
-                           const ThemeWeights &weights, bool chrome) const {
+void GlassBackground::Draw(ImDrawList &draw, ImVec2 origin, ImVec2 size,
+                           const ThemeWeights &weights, float rounding, bool chrome) const {
     const auto &textures = chrome && chrome_.back() ? chrome_ : background_;
-    if (!textures.back() || window.x <= 0 || window.y <= 0) return;
-    const float windowAspect = window.x / window.y;
+    if (!textures.back() || size.x <= 0 || size.y <= 0) return;
+    const float windowAspect = size.x / size.y;
     const float width = std::min(windowAspect / aspect_, 1.0f);
     const float height = std::min(aspect_ / windowAspect, 1.0f);
-    const auto uv = [&](ImVec2 p) {
-        return ImVec2{0.5f + (p.x / window.x - 0.5f) * width,
-                      0.5f + (p.y / window.y - 0.5f) * height};
-    };
+    const ImVec2 uvMin{(1.0f - width) * 0.5f, (1.0f - height) * 0.5f};
+    const ImVec2 uvMax{1.0f - uvMin.x, 1.0f - uvMin.y};
+    const ImVec2 max{origin.x + size.x, origin.y + size.y};
     float covered = 0.0f;
     for (size_t i = 0; i < textures.size(); ++i) {
         if (weights[i] <= 0 || !textures[i]) continue;
         covered += weights[i];
         const auto color = ImGui::GetColorU32(ImVec4{1, 1, 1, weights[i] / covered});
-        draw.AddImage(reinterpret_cast<ImTextureID>(textures[i].Get()),
-                      min, max, uv(min), uv(max), color);
+        draw.AddImageRounded(reinterpret_cast<ImTextureID>(textures[i].Get()),
+                             origin, max, uvMin, uvMax, color, rounding);
     }
 }
 
-} // namespace Launcher
+std::filesystem::path ExecutableDirectory() {
+    std::wstring path(32768, L'\0');
+    const DWORD size = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+    if (size == 0 || size >= path.size()) return {};
+    path.resize(size);
+    return std::filesystem::path(path).parent_path();
+}
+
+ImFont *LoadFont(const std::filesystem::path &path, float size) {
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(path, error)) return nullptr;
+    const auto utf8 = path.u8string();
+    return ImGui::GetIO().Fonts->AddFontFromFileTTF(
+        reinterpret_cast<const char *>(utf8.c_str()), size);
+}
+
+ImFont *LoadLauncherFont(const std::filesystem::path &directory) {
+    return LoadFont(directory / "fonts" / "CyGroteskGrand-Dark.otf", 14.0f);
+}
+
+bool AnimationsEnabled() {
+    BOOL enabled = TRUE;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0);
+    return enabled != FALSE;
+}
+
+ImVec4 Alpha(ImVec4 color, float alpha) {
+    color.w = alpha;
+    return color;
+}
+
+ImU32 Ink(ImVec4 color, float alpha) {
+    return ImGui::GetColorU32(Alpha(color, alpha));
+}
+
+void DrawGlassPanel(ImDrawList &draw, ImVec2 min, ImVec2 max, const Palette &palette, float radius) {
+    draw.AddRectFilled(min, max, Ink(palette.highlight, 0.075f), radius);
+    draw.AddRect(min, max, Ink(palette.highlight, 0.22f), radius);
+}
+
+void DrawDiamond(ImDrawList &draw, ImVec2 center, float radius, const Palette &palette, bool glow) {
+    if (glow) {
+        for (int ring = 5; ring > 0; --ring) {
+            draw.AddCircleFilled(center, radius * (1.0f + 0.18f * static_cast<float>(ring)),
+                                 Ink(palette.accent, 0.032f), 48);
+        }
+    }
+    const ImVec2 top{center.x, center.y - radius};
+    const ImVec2 right{center.x + radius * 0.88f, center.y - radius * 0.12f};
+    const ImVec2 bottom{center.x, center.y + radius};
+    const ImVec2 left{center.x - radius * 0.88f, right.y};
+    const ImVec2 facet{center.x, right.y};
+    draw.AddTriangleFilled(top, left, facet, Ink(palette.accent));
+    draw.AddTriangleFilled(top, right, facet, Ink(palette.highlight, 0.92f));
+    draw.AddTriangleFilled(left, bottom, facet, Ink(palette.highlight, 0.49f));
+    draw.AddTriangleFilled(right, bottom, facet, Ink(palette.accent, 0.70f));
+    draw.AddQuad(top, right, bottom, left, Ink(palette.highlight, 0.80f));
+    draw.AddLine(left, right, Ink(palette.highlight, 0.60f));
+    draw.AddLine(top, bottom, Ink(palette.highlight, 0.58f));
+}
+
+} // namespace Genesis

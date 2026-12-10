@@ -1,6 +1,10 @@
 #pragma once
 struct ImFont;
 
+namespace Genesis {
+class GlassBackground;
+}
+
 namespace Render {
 class ImGuiManager {
 public:
@@ -10,7 +14,7 @@ public:
   static void NewFrame();
   static void Render();
   static constexpr float kFpsBadgeBottom = 36.0f;
-  static ImFont *GetRegularFont();
-  static ImFont *GetSemiboldFont();
+  static ImFont *GetMenuFont();
+  static const Genesis::GlassBackground &GetMenuBackground();
 };
 } // namespace Render

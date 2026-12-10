@@ -1,18 +1,19 @@
 #include "chams.h"
 #include "chams_config.h"
 #include "chams_pose.h"
+#include "chams_shaders.h"
 #include "config/settings.h"
 #include "core/constants.h"
-#include "core/game/game_manager.h"
+#include "core/game/player_death_tracker.h"
 #include "features/feature_frame.h"
 #include "core/sdk/entity.h"
 #include "core/sdk/structs.h"
 #include <DirectXMath.h>
-#include "render/overlay/overlay.h"
 #include "render/renderer/renderer.h"
 #include "utils/logger.h"
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -23,7 +24,7 @@
 #include <memory>
 #include <limits>
 #include <nlohmann/json.hpp>
-#include <shared_mutex>
+#include <random>
 #include <span>
 #include <string>
 #include <string_view>
@@ -41,33 +42,15 @@ using Microsoft::WRL::ComPtr;
 using json = nlohmann::json;
 using ChamsPose::BoneMatrix3x4;
 
-constexpr int kMaxBones = 128;
+constexpr int kMaxBones = static_cast<int>(ChamsPose::kMaxSkinJoints);
+constexpr size_t kMaxBursts = 12;
+constexpr UINT kPreviewWidth = 480;
+constexpr UINT kPreviewHeight = 528;
 constexpr float kMetersPerSourceUnit = 0.0254f;
 constexpr std::string_view kDefaultTModel = "tm_phoenix";
 constexpr std::string_view kDefaultCtModel = "ctm_sas";
 
-struct ChamsSnapshot {
-  bool enabled = false;
-  bool showTeammates = false;
-  bool wireframe = false;
-  bool visibleCheck = true;
-  int materialType = 1;
-  float alpha = 1.0f;
-  float wireAmount = 0.85f;
-  float fillColor[4] = {};
-  float hiddenColor[4] = {};
-  float fillColorTeam[4] = {};
-  float hiddenColorTeam[4] = {};
-  float wireColor[4] = {};
-};
-
-struct PreviewSettings {
-  float viewportX = 0.0f;
-  float viewportY = 0.0f;
-  float viewportWidth = 0.0f;
-  float viewportHeight = 0.0f;
-  bool teammate = false;
-};
+using Clock = std::chrono::steady_clock;
 
 struct MeshVertex {
   SDK::Vector3 position{};
@@ -83,12 +66,28 @@ struct GpuVertex {
   float weights[4];
 };
 
+struct SurfaceSample {
+  std::array<MeshVertex, 3> triangle;
+  std::array<float, 3> barycentrics;
+};
+
+struct Particle {
+  SDK::Vector3 origin;
+  SDK::Vector3 rest;
+  SDK::Vector3 velocity;
+  float seed;
+  float size;
+  float delay;
+};
+
 struct SkinnedMesh {
   std::vector<MeshVertex> vertices;
   std::vector<uint32_t> indices;
-  std::vector<int> jointToBodyBone;
+  std::vector<SurfaceSample> surface;
+  std::vector<ChamsPose::SkinJoint> rig;
   ChamsPose::BindPositions bindPositions{};
   ChamsPose::ModelBoneOrder modelBoneOrder;
+  std::optional<ChamsPose::HeadBounds> headBounds;
   SDK::Vector3 boundsMin = {};
   SDK::Vector3 boundsMax = {};
   ComPtr<ID3D11Buffer> vertexBuffer;
@@ -98,14 +97,76 @@ struct SkinnedMesh {
   bool IsUploaded() const { return vertexBuffer && indexBuffer; }
 };
 
+struct MapMesh {
+  std::vector<float> vertices;
+  std::vector<uint32_t> indices;
+  SDK::Vector3 boundsMin = {};
+  SDK::Vector3 boundsMax = {};
+  ComPtr<ID3D11Buffer> vertexBuffer;
+  ComPtr<ID3D11Buffer> indexBuffer;
+  uint32_t indexCount = 0;
+
+  bool IsUploaded() const { return vertexBuffer && indexBuffer; }
+};
+
+struct Material {
+  float fillColor[4] = {};
+  float occludedColor[4] = {};
+  float wireColor[4] = {};
+  float gradientColor[4] = {};
+  float alpha = 1.0f;
+  float glowStrength = 0.0f;
+  float glowRim = 1.0f;
+  float materialStrength = 1.0f;
+  float paletteStrength = 1.0f;
+  float time = 0.0f;
+  int materialType = 1;
+  int palette = 0;
+  int gradientDirection = 0;
+  int glow = 0;
+  int deathEffect = 0;
+  bool hidden = false;
+  bool wireframe = false;
+  bool reverseGradient = false;
+};
+
 struct DrawCommand {
   SkinnedMesh *mesh = nullptr;
   std::vector<BoneMatrix3x4> combinedMatrices;
-  float fillColor[4] = {};
-  float wireColor[4] = {};
-  float alpha = 1.0f;
-  int renderMode = 0;
-  int materialType = 1;
+  Material material;
+};
+
+struct DeathBurst {
+  DrawCommand pose;
+  std::vector<Particle> particles;
+  Clock::time_point start;
+  float duration;
+  float scale;
+};
+
+struct ColorTarget {
+  ComPtr<ID3D11RenderTargetView> view;
+  ComPtr<ID3D11ShaderResourceView> image;
+};
+
+struct DepthTarget {
+  ComPtr<ID3D11DepthStencilView> view;
+  UINT width = 0;
+  UINT height = 0;
+  DXGI_SAMPLE_DESC samples{};
+};
+
+struct EffectTargets {
+  DepthTarget depth;
+  DepthTarget glowDepth;
+  ColorTarget glow;
+  ColorTarget glowRadius;
+  std::array<ColorTarget, 2> glowSeeds;
+  UINT glowWidth = 0;
+  UINT glowHeight = 0;
+  ColorTarget outline;
+  UINT outlineWidth = 0;
+  UINT outlineHeight = 0;
 };
 
 struct AccessorInfo {
@@ -133,8 +194,14 @@ struct CBViewProjection {
   float viewProjection[4][4];
   float screenWidth = 0.0f;
   float screenHeight = 0.0f;
-  float pad[2]{};
+  float glowWorldRadius = 0.0f;
+  float outlineWidth = 0.0f;
+  float outlineColor[4]{};
+  int mapOcclusion = 0;
+  float mapBias = 0.0f;
+  float mapPadding[2]{};
 };
+static_assert(sizeof(CBViewProjection) == 112);
 
 struct CBBones {
   float bones[kMaxBones][16];
@@ -142,14 +209,29 @@ struct CBBones {
 
 struct CBMaterial {
   float fillColor[4];
+  float occludedColor[4];
   float wireColor[4];
-  int renderMode = 0;
-  float alpha = 1.0f;
-  int materialType = 1;
-  float rimPower = 2.5f;
+  float gradientColor[4];
   float cameraPos[3];
-  float pad = 0.0f;
+  float alpha;
+  float minHeight;
+  float invHeight;
+  float time;
+  float deathProgress;
+  int materialType;
+  int palette;
+  int glow;
+  int deathEffect;
+  float glowStrength;
+  float worldScale;
+  float hidden;
+  float materialStrength;
+  float paletteStrength;
+  float glowRim;
+  int gradientDirection;
+  int reverseGradient;
 };
+static_assert(sizeof(CBMaterial) == 144);
 
 struct RendererStateGuard {
   explicit RendererStateGuard(ID3D11DeviceContext *context) : ctx(context) {
@@ -162,7 +244,12 @@ struct RendererStateGuard {
     ctx->VSGetShader(vertexShader.GetAddressOf(), nullptr, nullptr);
     ctx->PSGetShader(pixelShader.GetAddressOf(), nullptr, nullptr);
     ctx->VSGetConstantBuffers(0, 3, vsConstantBuffers);
-    ctx->PSGetConstantBuffers(0, 3, psConstantBuffers);
+    ctx->PSGetConstantBuffers(0, 4, psConstantBuffers);
+    ctx->PSGetShaderResources(0, 1, shaderResource.GetAddressOf());
+    ctx->PSGetShaderResources(1, 1, secondShaderResource.GetAddressOf());
+    ctx->PSGetShaderResources(2, 1, thirdShaderResource.GetAddressOf());
+    ctx->PSGetShaderResources(3, 1, fourthShaderResource.GetAddressOf());
+    ctx->PSGetSamplers(0, 1, sampler.GetAddressOf());
     ctx->IAGetVertexBuffers(0, 1, vertexBuffer.GetAddressOf(), &vertexStride,
                             &vertexOffset);
     ctx->IAGetIndexBuffer(indexBuffer.GetAddressOf(), &indexFormat,
@@ -181,20 +268,20 @@ struct RendererStateGuard {
       return;
     }
 
-    ID3D11Buffer *vsCbs[3] = {vsConstantBuffers[0], vsConstantBuffers[1],
-                              vsConstantBuffers[2]};
-    ID3D11Buffer *psCbs[3] = {psConstantBuffers[0], psConstantBuffers[1],
-                              psConstantBuffers[2]};
     ID3D11Buffer *vb = vertexBuffer.Get();
     ID3D11Buffer *ib = indexBuffer.Get();
     ID3D11RenderTargetView *rtv = renderTargetView.Get();
+    ID3D11ShaderResourceView *srvs[] = {shaderResource.Get(), secondShaderResource.Get(),
+                                       thirdShaderResource.Get(),
+                                       fourthShaderResource.Get()};
+    ID3D11SamplerState *ss = sampler.Get();
 
     ctx->IASetPrimitiveTopology(topology);
     ctx->IASetInputLayout(inputLayout.Get());
     ctx->VSSetShader(vertexShader.Get(), nullptr, 0);
     ctx->PSSetShader(pixelShader.Get(), nullptr, 0);
-    ctx->VSSetConstantBuffers(0, 3, vsCbs);
-    ctx->PSSetConstantBuffers(0, 3, psCbs);
+    ctx->VSSetConstantBuffers(0, 3, vsConstantBuffers);
+    ctx->PSSetConstantBuffers(0, 4, psConstantBuffers);
     ctx->IASetVertexBuffers(0, 1, &vb, &vertexStride, &vertexOffset);
     ctx->IASetIndexBuffer(ib, indexFormat, indexOffset);
     ctx->RSSetState(rasterizerState.Get());
@@ -202,6 +289,8 @@ struct RendererStateGuard {
     ctx->OMSetBlendState(blendState.Get(), blendFactor, sampleMask);
     ctx->OMSetDepthStencilState(depthStencilState.Get(), stencilRef);
     ctx->OMSetRenderTargets(1, &rtv, depthStencilView.Get());
+    ctx->PSSetShaderResources(0, 4, srvs);
+    ctx->PSSetSamplers(0, 1, &ss);
 
     for (auto *&buffer : vsConstantBuffers) {
       if (buffer) {
@@ -222,8 +311,13 @@ struct RendererStateGuard {
   ComPtr<ID3D11InputLayout> inputLayout;
   ComPtr<ID3D11VertexShader> vertexShader;
   ComPtr<ID3D11PixelShader> pixelShader;
+  ComPtr<ID3D11ShaderResourceView> shaderResource;
+  ComPtr<ID3D11ShaderResourceView> secondShaderResource;
+  ComPtr<ID3D11ShaderResourceView> thirdShaderResource;
+  ComPtr<ID3D11ShaderResourceView> fourthShaderResource;
+  ComPtr<ID3D11SamplerState> sampler;
   ID3D11Buffer *vsConstantBuffers[3]{};
-  ID3D11Buffer *psConstantBuffers[3]{};
+  ID3D11Buffer *psConstantBuffers[4]{};
   ComPtr<ID3D11Buffer> vertexBuffer;
   UINT vertexStride = 0;
   UINT vertexOffset = 0;
@@ -242,115 +336,38 @@ struct RendererStateGuard {
   ComPtr<ID3D11DepthStencilView> depthStencilView;
 };
 
-static const char *kShaderSource = R"(
-cbuffer CBViewProjection : register(b0) {
-  row_major float4x4 g_ViewProjection;
-  float g_ScreenW;
-  float g_ScreenH;
-  float2 _pad0;
-};
-
-cbuffer CBBoneMatrices : register(b1) {
-  row_major float4x4 g_BoneMatrices[128];
-};
-
-cbuffer CBMaterial : register(b2) {
-  float4 g_FillColor;
-  float4 g_WireColor;
-  int g_RenderMode;
-  float g_Alpha;
-  int g_MaterialType;
-  float g_RimPower;
-  float3 g_CamPos;
-  float _pad1;
-};
-
-struct VS_INPUT {
-  float3 Position : POSITION;
-  float3 Normal : NORMAL;
-  uint4 BoneIndices : BLENDINDICES;
-  float4 BoneWeights : BLENDWEIGHT;
-};
-
-struct PS_INPUT {
-  float4 Position : SV_POSITION;
-  float3 WorldPos : TEXCOORD0;
-  float3 WorldNormal : TEXCOORD1;
-};
-
-PS_INPUT VS_Skinning(VS_INPUT input) {
-  PS_INPUT output = (PS_INPUT)0;
-  float4 skinnedPos = float4(0, 0, 0, 0);
-  float3 skinnedNormal = float3(0, 0, 0);
-
-  [unroll]
-  for (int i = 0; i < 4; ++i) {
-    float weight = input.BoneWeights[i];
-    if (weight > 0.0001f) {
-      uint idx = input.BoneIndices[i];
-      skinnedPos += mul(g_BoneMatrices[idx], float4(input.Position, 1.0f)) * weight;
-      skinnedNormal += mul((float3x3)g_BoneMatrices[idx], input.Normal) * weight;
-    }
-  }
-
-  output.WorldPos = skinnedPos.xyz;
-  output.WorldNormal = normalize(skinnedNormal);
-  output.Position = mul(g_ViewProjection, skinnedPos);
-  // Use reversed depth from clip w for both the game and preview projections.
-  output.Position.z = 0.01f * skinnedPos.w;
-  return output;
-}
-
-float4 PS_Fill(PS_INPUT input) : SV_TARGET {
-  float3 normalDir = normalize(input.WorldNormal);
-  float3 baseRgb = g_FillColor.rgb;
-  float baseAlpha = g_FillColor.a * g_Alpha;
-
-  if (g_MaterialType == 0) {
-    return float4(baseRgb, baseAlpha);
-  }
-
-  if (g_MaterialType == 1) {
-    float3 lightDir = normalize(float3(0.3f, 1.0f, 0.5f));
-    float ndl = saturate(dot(normalDir, lightDir));
-    float lighting = 0.35f + 0.65f * ndl;
-    return float4(baseRgb * lighting, baseAlpha);
-  }
-
-  float3 viewDir = normalize(g_CamPos - input.WorldPos);
-  float fresnel = pow(1.0f - saturate(dot(normalDir, viewDir)), g_RimPower);
-  float3 rimRgb = lerp(baseRgb, float3(1, 1, 1), fresnel * 0.7f);
-  float rimAlpha = baseAlpha + fresnel * (1.0f - baseAlpha) * 0.5f;
-  return float4(rimRgb, saturate(rimAlpha));
-}
-
-float4 PS_Wire(PS_INPUT input) : SV_TARGET {
-  return float4(g_WireColor.rgb, g_WireColor.a * g_Alpha);
-}
-)";
-
 template <typename T>
 void CopyColor(T &dst, const float (&src)[4]) {
   std::copy(std::begin(src), std::end(src), std::begin(dst));
 }
 
-ChamsSnapshot SnapshotChams(const ChamsConfig &settings) {
-  ChamsSnapshot snapshot{};
-  snapshot.enabled = settings.enabled;
-  snapshot.showTeammates = settings.showTeammates;
-  snapshot.wireframe = settings.wireframe;
-  snapshot.visibleCheck = settings.visibleCheck;
-  snapshot.materialType = settings.materialType;
-  snapshot.alpha = std::clamp(settings.alpha, 0.10f, 1.0f);
-  snapshot.wireAmount = std::clamp(settings.wireAmount, 0.10f, 1.0f);
-  CopyColor(snapshot.fillColor, settings.fillColor);
-  CopyColor(snapshot.hiddenColor, settings.hiddenColor);
-  CopyColor(snapshot.fillColorTeam, settings.fillColorTeam);
-  CopyColor(snapshot.hiddenColorTeam, settings.hiddenColorTeam);
-  CopyColor(snapshot.wireColor, settings.wireColor);
-  snapshot.wireColor[3] =
-      std::clamp(snapshot.wireColor[3] * snapshot.wireAmount, 0.0f, 1.0f);
-  return snapshot;
+Material MakeMaterial(const ChamsConfig &settings, bool teammate, bool hidden,
+                      float time) {
+  Material material{};
+  material.hidden = hidden;
+  const auto &visible =
+      teammate ? settings.fillColorTeam : settings.fillColor;
+  const auto &occluded =
+      teammate ? settings.hiddenColorTeam : settings.hiddenColor;
+  CopyColor(material.fillColor, visible);
+  CopyColor(material.occludedColor, occluded);
+  CopyColor(material.wireColor, settings.wireColor);
+  CopyColor(material.gradientColor, settings.gradientColor);
+  material.wireColor[3] *= settings.wireAmount;
+  material.alpha = settings.alpha;
+  material.glowStrength = settings.glowStrength;
+  material.glowRim = settings.glowRim;
+  material.materialStrength = settings.materialStrength;
+  material.paletteStrength = settings.paletteStrength;
+  material.gradientDirection = settings.gradientDirection;
+  material.reverseGradient = settings.reverseGradient;
+  material.time = time;
+  material.materialType = settings.materialType;
+  material.palette = settings.palette;
+  material.glow = settings.glow;
+  material.deathEffect = settings.deathEffect;
+  material.wireframe = settings.wireframe;
+  return material;
 }
 
 std::string AgentModelStem(int team, std::string_view resourceName) {
@@ -377,8 +394,9 @@ std::string AgentModelStem(int team, std::string_view resourceName) {
   return stem;
 }
 
-std::filesystem::path FindAssetPath(const std::string &filename) {
-  const auto relative = std::filesystem::path("assets") / "player_preview" / filename;
+std::filesystem::path FindAssetPath(std::string_view folder,
+                                    const std::string &filename) {
+  const auto relative = std::filesystem::path("assets") / folder / filename;
   wchar_t exePath[MAX_PATH]{};
   const DWORD length = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
   std::error_code error;
@@ -473,6 +491,96 @@ void Normalize(SDK::Vector3 &value) {
     value.y *= invLength;
     value.z *= invLength;
   }
+}
+
+void SampleMeshSurface(SkinnedMesh &mesh) {
+  std::vector<float> cumulativeArea;
+  cumulativeArea.reserve(mesh.indices.size() / 3);
+  float area = 0.0f;
+  for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
+    const auto &a = mesh.vertices[mesh.indices[i]].position;
+    const auto &b = mesh.vertices[mesh.indices[i + 1]].position;
+    const auto &c = mesh.vertices[mesh.indices[i + 2]].position;
+    const auto normal = Cross(b - a, c - a);
+    area += std::hypot(normal.x, normal.y, normal.z);
+    cumulativeArea.push_back(area);
+  }
+  if (!std::isfinite(area) || area <= 0.0f) return;
+
+  std::minstd_rand rng(1949);
+  std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+  mesh.surface.reserve(kChamsMaxParticles);
+  for (int i = 0; i < kChamsMaxParticles; ++i) {
+    const float fraction = (static_cast<float>(i) + unit(rng)) / kChamsMaxParticles;
+    auto triangle = std::upper_bound(cumulativeArea.begin(), cumulativeArea.end(), area * fraction);
+    if (triangle == cumulativeArea.end()) --triangle;
+    const size_t index = static_cast<size_t>(triangle - cumulativeArea.begin()) * 3;
+    const float u = std::sqrt(unit(rng));
+    const float v = unit(rng);
+    mesh.surface.push_back({{mesh.vertices[mesh.indices[index]],
+                             mesh.vertices[mesh.indices[index + 1]],
+                             mesh.vertices[mesh.indices[index + 2]]},
+                            {1.0f - u, u * (1.0f - v), u * v}});
+  }
+}
+
+SDK::Vector3 SkinPosition(const MeshVertex &vertex,
+                          std::span<const BoneMatrix3x4> matrices) {
+  SDK::Vector3 world{};
+  for (size_t i = 0; i < vertex.weights.size(); ++i) {
+    const float weight = vertex.weights[i];
+    if (weight <= 0.0001f) continue;
+    const auto &m = matrices[vertex.jointIndices[i]].m;
+    const auto &p = vertex.position;
+    world += SDK::Vector3{
+        m[0][0] * p.x + m[0][1] * p.y + m[0][2] * p.z + m[0][3],
+        m[1][0] * p.x + m[1][1] * p.y + m[1][2] * p.z + m[1][3],
+        m[2][0] * p.x + m[2][1] * p.y + m[2][2] * p.z + m[2][3]} * weight;
+  }
+  return world;
+}
+
+DeathBurst MakeDeathBurst(DrawCommand pose, const SDK::Vector3 &center,
+                           Clock::time_point start, const ChamsConfig &settings,
+                           float scale, uint32_t seed) {
+  DeathBurst burst{std::move(pose), {}, start, settings.deathDuration, scale};
+  const auto &mesh = *burst.pose.mesh;
+  const auto &material = burst.pose.material;
+  const bool sparks = material.deathEffect == 2;
+  const bool dust = material.deathEffect == 3;
+  const float height = std::max(1.0f, mesh.boundsMax.z - mesh.boundsMin.z);
+  std::minstd_rand rng(seed);
+  std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+  const auto requested = static_cast<size_t>(
+      std::clamp(settings.particleCount, kChamsMinParticles, kChamsMaxParticles));
+  const size_t count = std::min(mesh.surface.size(), requested);
+  burst.particles.reserve(count);
+  for (size_t index = 0; index < count; ++index) {
+    const auto &sample = mesh.surface[index * mesh.surface.size() / count];
+    Particle particle{};
+    for (size_t i = 0; i < sample.triangle.size(); ++i) {
+      const auto &vertex = sample.triangle[i];
+      particle.origin += SkinPosition(vertex, burst.pose.combinedMatrices) * sample.barycentrics[i];
+      particle.rest += vertex.position * sample.barycentrics[i];
+    }
+
+    SDK::Vector3 radial = particle.origin - center;
+    radial.z *= 0.42f;
+    Normalize(radial);
+    const float speed = (dust ? 10.0f : sparks ? 37.0f : 24.0f) *
+                        (0.50f + unit(rng) * 1.40f);
+    particle.velocity = radial * speed;
+    particle.velocity.z += (dust ? 22.0f : 13.0f) + unit(rng) * (sparks ? 45.0f : 26.0f);
+    particle.velocity.x *= settings.particleSpread;
+    particle.velocity.y *= settings.particleSpread;
+    particle.seed = unit(rng);
+    const float vertical = std::clamp((particle.rest.z - mesh.boundsMin.z) / height, 0.0f, 1.0f);
+    particle.delay = 0.012f + vertical * 0.10f + unit(rng) * 0.095f;
+    particle.size = dust ? 1.7f + unit(rng) * 2.4f : 0.85f + unit(rng) * 1.10f;
+    particle.size *= settings.particleSize;
+    burst.particles.push_back(particle);
+  }
+  return burst;
 }
 
 BoneMatrix3x4 MakePreviewTransform(float uniformScale, float yawRadians,
@@ -595,42 +703,94 @@ bool ReadJointBindings(const json &nodes, const json &skin, const uint8_t *binDa
     }
   }
 
-  std::vector<int> anchorByNode(nodeCount, -1);
+  std::vector<int> slotByNode(nodeCount, -1);
   std::array<bool, BONE_COUNT> mapped{};
   mesh.modelBoneOrder.fill(-1);
+  mesh.rig.resize(joints.size());
   for (size_t joint = 0; joint < joints.size(); ++joint) {
     const int node = joints[joint];
-    if (node < 0 || node >= nodeCount) return false;
+    if (node < 0 || node >= nodeCount || slotByNode[node] >= 0) return false;
+    slotByNode[node] = static_cast<int>(joint);
     const auto name = nodes[node].value("name", std::string{});
+    auto &rigJoint = mesh.rig[joint];
+    rigJoint.worldIndex = ChamsPose::WorldModelBoneIndex(name);
+    rigJoint.inverseBind = ConvertInverseBindMatrix(AccessorElement<float>(
+        binData, accessors, bufferViews, ibmIndex, static_cast<int>(joint)));
+    if (!rigJoint.inverseBind.IsValid()) return false;
+    rigJoint.bindOrigin = InvertRigidMatrix(rigJoint.inverseBind).GetOrigin();
+
     const auto binding = std::find_if(
         std::begin(ChamsPose::kBodyBones), std::end(ChamsPose::kBodyBones),
         [&](const auto &bone) { return bone.name == name; });
     if (binding == std::end(ChamsPose::kBodyBones)) continue;
 
-    const auto inverseBind = ConvertInverseBindMatrix(AccessorElement<float>(
-        binData, accessors, bufferViews, ibmIndex, static_cast<int>(joint)));
-    if (!inverseBind.IsValid()) return false;
-    mesh.bindPositions[binding->index] = InvertRigidMatrix(inverseBind).GetOrigin();
+    if (mapped[binding->index]) return false;
+    mesh.bindPositions[binding->index] = rigJoint.bindOrigin;
     mesh.modelBoneOrder[binding->index] = static_cast<int>(joint);
-    anchorByNode[node] = binding->index;
+    rigJoint.bodyAnchor = binding->index;
     mapped[binding->index] = true;
   }
   for (const auto &bone : ChamsPose::kBodyBones) {
     if (!mapped[bone.index]) return false;
   }
 
-  // Fingers and gear inherit the nearest tracked ancestor's skin transform.
-  // This keeps their bind offsets without assuming the two rigs share indices.
-  mesh.jointToBodyBone.reserve(joints.size());
-  for (int node : joints) {
+  for (size_t i = 0; i < joints.size(); ++i) {
+    int node = parent[joints[i]];
     int depth = 0;
-    while (node >= 0 && anchorByNode[node] < 0) {
+    while (node >= 0 && slotByNode[node] < 0) {
       if (++depth > nodeCount) return false;
       node = parent[node];
     }
-    mesh.jointToBodyBone.push_back(node >= 0 ? anchorByNode[node] : BONE_PELVIS);
+    if (node >= 0) mesh.rig[i].parent = slotByNode[node];
+  }
+  for (const auto &joint : mesh.rig) {
+    int depth = 0;
+    for (int p = joint.parent; p >= 0; p = mesh.rig[p].parent) {
+      if (++depth >= static_cast<int>(mesh.rig.size())) return false;
+    }
   }
   return true;
+}
+
+void MeasureHeadBounds(SkinnedMesh &mesh) {
+  const int head = mesh.modelBoneOrder[BONE_HEAD];
+  std::array<bool, kMaxBones> belongsToHead{};
+  for (size_t i = 0; i < mesh.rig.size(); ++i) {
+    for (int joint = static_cast<int>(i); joint >= 0; joint = mesh.rig[joint].parent) {
+      if (joint == head) {
+        belongsToHead[i] = true;
+        break;
+      }
+    }
+  }
+
+  std::array<std::vector<float>, 3> samples;
+  for (const auto &vertex : mesh.vertices) {
+    float headWeight = 0.0f;
+    for (size_t i = 0; i < vertex.weights.size(); ++i) {
+      if (belongsToHead[vertex.jointIndices[i]]) headWeight += vertex.weights[i];
+    }
+    if (headWeight < 0.7f) continue;
+    const auto local = mesh.rig[head].inverseBind.TransformPoint(vertex.position);
+    if (!std::isfinite(local.x) || !std::isfinite(local.y) || !std::isfinite(local.z)) continue;
+    samples[0].push_back(local.x);
+    samples[1].push_back(local.y);
+    samples[2].push_back(local.z);
+  }
+  if (samples[0].size() < 40) return;
+
+  float center[3]{}, radius[3]{};
+  for (size_t i = 0; i < samples.size(); ++i) {
+    auto &axis = samples[i];
+    std::sort(axis.begin(), axis.end());
+    // Drop sparse extrema from head-weighted accessories and neck seams.
+    const size_t trim = axis.size() / 40;
+    const float minimum = axis[trim], maximum = axis[axis.size() - trim - 1];
+    center[i] = (minimum + maximum) * 0.5f;
+    radius[i] = (maximum - minimum) * 0.5f;
+  }
+  mesh.headBounds = ChamsPose::HeadBounds{{center[0], center[1], center[2]},
+                                        {radius[0], radius[1], radius[2]}};
 }
 
 bool LoadGlbMesh(const std::filesystem::path &path, SkinnedMesh &mesh) {
@@ -864,7 +1024,7 @@ bool LoadGlbMesh(const std::filesystem::path &path, SkinnedMesh &mesh) {
         }
 
         for (int i = 0; i < 4; ++i) {
-          if (vertex.jointIndices[static_cast<size_t>(i)] >= mesh.jointToBodyBone.size()) {
+          if (vertex.jointIndices[static_cast<size_t>(i)] >= mesh.rig.size()) {
             return false;
           }
         }
@@ -976,6 +1136,316 @@ bool LoadGlbMesh(const std::filesystem::path &path, SkinnedMesh &mesh) {
   return true;
 }
 
+bool LoadGlbMap(const std::filesystem::path &path, MapMesh &map) {
+  std::ifstream file(path, std::ios::binary | std::ios::ate);
+  if (!file.is_open()) {
+    return false;
+  }
+
+  const auto size = file.tellg();
+  constexpr std::streamoff maxAssetSize = 512 * 1024 * 1024;
+  if (size < 20 || size > maxAssetSize) return false;
+  const size_t fileSize = static_cast<size_t>(size);
+  file.seekg(0);
+  std::vector<uint8_t> fileData(fileSize);
+  file.read(reinterpret_cast<char *>(fileData.data()),
+            static_cast<std::streamsize>(fileSize));
+  if (static_cast<size_t>(file.gcount()) != fileSize) {
+    return false;
+  }
+  file.close();
+
+  const auto readU32 = [&fileData](size_t offset) {
+    uint32_t value = 0;
+    std::memcpy(&value, &fileData[offset], sizeof(value));
+    return value;
+  };
+
+  const uint32_t magic = readU32(0);
+  const uint32_t version = readU32(4);
+  const uint32_t totalLength = readU32(8);
+  if (magic != 0x46546C67 || version != 2 || totalLength > fileSize) {
+    return false;
+  }
+
+  size_t chunkOffset = 12;
+  if (chunkOffset + 8 > fileSize) {
+    return false;
+  }
+
+  const uint32_t jsonLength = readU32(chunkOffset);
+  const uint32_t jsonType = readU32(chunkOffset + 4);
+  chunkOffset += 8;
+  if (jsonType != 0x4E4F534A || chunkOffset + jsonLength > fileSize) {
+    return false;
+  }
+
+  std::string jsonString(reinterpret_cast<char *>(&fileData[chunkOffset]),
+                         jsonLength);
+  chunkOffset += jsonLength;
+
+  if (chunkOffset + 8 > fileSize) {
+    return false;
+  }
+
+  const uint32_t binLength = readU32(chunkOffset);
+  const uint32_t binType = readU32(chunkOffset + 4);
+  chunkOffset += 8;
+  if (binType != 0x004E4942 || chunkOffset + binLength > fileSize) {
+    return false;
+  }
+
+  json gltf;
+  try {
+    gltf = json::parse(jsonString);
+  } catch (...) {
+    return false;
+  }
+
+  if (!gltf.contains("bufferViews") || !gltf.contains("accessors") ||
+      !gltf.contains("meshes")) {
+    return false;
+  }
+
+  std::vector<BufferViewInfo> bufferViews;
+  for (const auto &bufferView : gltf["bufferViews"]) {
+    bufferViews.push_back({bufferView.value("byteOffset", 0),
+                           bufferView.value("byteLength", 0),
+                           bufferView.value("byteStride", 0)});
+  }
+
+  std::vector<AccessorInfo> accessors;
+  for (const auto &accessor : gltf["accessors"]) {
+    if (!accessor.contains("bufferView")) {
+      return false;
+    }
+    accessors.push_back({accessor["bufferView"].get<int>(),
+                         accessor.value("byteOffset", 0),
+                         accessor.value("componentType", 0),
+                         accessor.value("count", 0),
+                         accessor.value("type", std::string("SCALAR")),
+                         accessor.value("normalized", false)});
+  }
+
+  const size_t binSize = static_cast<size_t>(binLength);
+  for (const auto &view : bufferViews) {
+    if (view.byteOffset > binSize || view.byteLength > binSize - view.byteOffset) {
+      return false;
+    }
+  }
+  for (const auto &accessor : accessors) {
+    if (accessor.bufferView < 0 ||
+        accessor.bufferView >= static_cast<int>(bufferViews.size()) ||
+        accessor.count < 0 || ComponentCountForType(accessor.type) <= 0 ||
+        ComponentSize(accessor.componentType) <= 0) {
+      return false;
+    }
+    const auto &view = bufferViews[static_cast<size_t>(accessor.bufferView)];
+    const size_t elementSize = static_cast<size_t>(ComponentCountForType(accessor.type)) *
+                               static_cast<size_t>(ComponentSize(accessor.componentType));
+    const size_t stride = AccessorStride(accessor, view);
+    if (stride < elementSize || accessor.byteOffset > view.byteLength) {
+      return false;
+    }
+    const auto available = view.byteLength - accessor.byteOffset;
+    if (accessor.count > 0 &&
+        (available < elementSize || static_cast<size_t>(accessor.count - 1) >
+                                        (available - elementSize) / stride)) {
+      return false;
+    }
+  }
+
+  const uint8_t *binData = &fileData[chunkOffset];
+
+  // Source 2 Viewer stores map POSITION values in raw Source units (Z-up).
+  // Node transforms only convert to glTF metres, so they are intentionally
+  // ignored: Chams consumes game coordinates directly.
+  const auto isInvisibleClip = [](std::string_view name) {
+    std::string lower(name);
+    for (char &ch : lower) {
+      if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    return lower.find("clip") != std::string::npos;
+  };
+
+  size_t totalVertices = 0;
+  size_t totalIndices = 0;
+  for (const auto &gltfMesh : gltf["meshes"]) {
+    if (isInvisibleClip(gltfMesh.value("name", std::string{}))) continue;
+    for (const auto &primitive : gltfMesh["primitives"]) {
+      if (!primitive.contains("attributes") || primitive.value("mode", 4) != 4 ||
+          !primitive["attributes"].contains("POSITION")) {
+        continue;
+      }
+      const int positionAccessor = primitive["attributes"]["POSITION"].get<int>();
+      if (positionAccessor < 0 ||
+          positionAccessor >= static_cast<int>(accessors.size())) {
+        return false;
+      }
+      const auto count = static_cast<size_t>(
+          accessors[static_cast<size_t>(positionAccessor)].count);
+      totalVertices += count;
+      if (primitive.contains("indices")) {
+        const int indicesAccessor = primitive["indices"].get<int>();
+        if (indicesAccessor < 0 ||
+            indicesAccessor >= static_cast<int>(accessors.size())) {
+          return false;
+        }
+        totalIndices += static_cast<size_t>(
+            accessors[static_cast<size_t>(indicesAccessor)].count);
+      } else {
+        totalIndices += count;
+      }
+    }
+  }
+  if (totalVertices == 0 || totalIndices == 0 ||
+      totalVertices > std::numeric_limits<uint32_t>::max() ||
+      totalVertices > std::numeric_limits<size_t>::max() / 3) {
+    return false;
+  }
+
+  std::vector<float> vertices;
+  std::vector<uint32_t> indices;
+  vertices.reserve(totalVertices * 3);
+  indices.reserve(totalIndices);
+  for (const auto &gltfMesh : gltf["meshes"]) {
+    // Invisible movement clips (playerclip/npcclip/grenadeclip) are not visual
+    // occluders and would incorrectly tint visible players as hidden.
+    if (isInvisibleClip(gltfMesh.value("name", std::string{}))) {
+      continue;
+    }
+    for (const auto &primitive : gltfMesh["primitives"]) {
+      if (!primitive.contains("attributes") || primitive.value("mode", 4) != 4) {
+        continue;
+      }
+      const auto &attributes = primitive["attributes"];
+      if (!attributes.contains("POSITION")) {
+        continue;
+      }
+
+      const int positionAccessor = attributes["POSITION"].get<int>();
+      if (positionAccessor < 0 ||
+          positionAccessor >= static_cast<int>(accessors.size())) {
+        return false;
+      }
+      const auto &positionInfo = accessors[static_cast<size_t>(positionAccessor)];
+      if (positionInfo.componentType != 5126 || positionInfo.type != "VEC3" ||
+          positionInfo.count <= 0) {
+        return false;
+      }
+      if (vertices.size() / 3 > std::numeric_limits<uint32_t>::max()) {
+        return false;
+      }
+      const auto baseVertex = static_cast<uint32_t>(vertices.size() / 3);
+
+      for (int vertexIndex = 0; vertexIndex < positionInfo.count; ++vertexIndex) {
+        const float *position = AccessorElement<float>(
+            binData, accessors, bufferViews, positionAccessor, vertexIndex);
+        vertices.push_back(position[0]);
+        vertices.push_back(position[1]);
+        vertices.push_back(position[2]);
+      }
+
+      if (!primitive.contains("indices")) {
+        for (int i = 0; i < positionInfo.count; ++i) {
+          indices.push_back(baseVertex + static_cast<uint32_t>(i));
+        }
+        continue;
+      }
+
+      const int indicesAccessor = primitive["indices"].get<int>();
+      if (indicesAccessor < 0 ||
+          indicesAccessor >= static_cast<int>(accessors.size())) {
+        return false;
+      }
+      const auto &indicesInfo = accessors[static_cast<size_t>(indicesAccessor)];
+      if (indicesInfo.type != "SCALAR" || indicesInfo.count <= 0 ||
+          indicesInfo.count % 3 != 0) {
+        return false;
+      }
+      for (int i = 0; i < indicesInfo.count; ++i) {
+        uint32_t index = 0;
+        if (indicesInfo.componentType == 5121) {
+          index = *AccessorElement<uint8_t>(binData, accessors, bufferViews,
+                                            indicesAccessor, i);
+        } else if (indicesInfo.componentType == 5123) {
+          index = *AccessorElement<uint16_t>(binData, accessors, bufferViews,
+                                             indicesAccessor, i);
+        } else if (indicesInfo.componentType == 5125) {
+          index = *AccessorElement<uint32_t>(binData, accessors, bufferViews,
+                                             indicesAccessor, i);
+        } else {
+          return false;
+        }
+        indices.push_back(baseVertex + index);
+      }
+    }
+  }
+
+  if (vertices.empty() || indices.empty() || indices.size() % 3 != 0) {
+    return false;
+  }
+
+  const auto vertexCount = static_cast<uint32_t>(vertices.size() / 3);
+  for (const uint32_t index : indices) {
+    if (index >= vertexCount) {
+      return false;
+    }
+  }
+
+  SDK::Vector3 boundsMin{1.0e30f, 1.0e30f, 1.0e30f};
+  SDK::Vector3 boundsMax{-1.0e30f, -1.0e30f, -1.0e30f};
+  for (size_t i = 0; i + 2 < vertices.size(); i += 3) {
+    boundsMin.x = (std::min)(boundsMin.x, vertices[i]);
+    boundsMin.y = (std::min)(boundsMin.y, vertices[i + 1]);
+    boundsMin.z = (std::min)(boundsMin.z, vertices[i + 2]);
+    boundsMax.x = (std::max)(boundsMax.x, vertices[i]);
+    boundsMax.y = (std::max)(boundsMax.y, vertices[i + 1]);
+    boundsMax.z = (std::max)(boundsMax.z, vertices[i + 2]);
+  }
+
+  map.vertices = std::move(vertices);
+  map.indices = std::move(indices);
+  map.boundsMin = boundsMin;
+  map.boundsMax = boundsMax;
+  map.indexCount = static_cast<uint32_t>(map.indices.size());
+  return true;
+}
+
+bool UploadMapToGpu(ID3D11Device *device, MapMesh &map) {
+  if (!device || map.vertices.empty() || map.indices.empty()) {
+    return false;
+  }
+
+  D3D11_BUFFER_DESC vertexDesc{};
+  vertexDesc.ByteWidth =
+      static_cast<UINT>(map.vertices.size() * sizeof(float));
+  vertexDesc.Usage = D3D11_USAGE_IMMUTABLE;
+  vertexDesc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+  D3D11_SUBRESOURCE_DATA vertexData{};
+  vertexData.pSysMem = map.vertices.data();
+  if (FAILED(device->CreateBuffer(&vertexDesc, &vertexData,
+                                  map.vertexBuffer.GetAddressOf()))) {
+    return false;
+  }
+
+  D3D11_BUFFER_DESC indexDesc{};
+  indexDesc.ByteWidth =
+      static_cast<UINT>(map.indices.size() * sizeof(uint32_t));
+  indexDesc.Usage = D3D11_USAGE_IMMUTABLE;
+  indexDesc.BindFlags = D3D11_BIND_INDEX_BUFFER;
+  D3D11_SUBRESOURCE_DATA indexData{};
+  indexData.pSysMem = map.indices.data();
+  if (FAILED(device->CreateBuffer(&indexDesc, &indexData,
+                                  map.indexBuffer.GetAddressOf()))) {
+    return false;
+  }
+
+  std::vector<float>().swap(map.vertices);
+  std::vector<uint32_t>().swap(map.indices);
+  return true;
+}
+
 bool UploadMeshToGpu(ID3D11Device *device, SkinnedMesh &mesh) {
   if (!device || mesh.vertices.empty() || mesh.indices.empty()) {
     return false;
@@ -1033,29 +1503,50 @@ public:
   bool Initialize(ID3D11Device *device, ID3D11DeviceContext *context);
   void Shutdown();
   bool UploadMesh(SkinnedMesh &mesh);
-  void QueueDraw(SkinnedMesh *mesh,
-                 std::vector<BoneMatrix3x4> combinedMatrices,
-                 const float (&fillColor)[4], const float (&wireColor)[4],
-                 float alpha, int renderMode, int materialType);
+  bool EnsureMap(const std::string &mapName);
+  void QueueDraw(DrawCommand command);
+  bool TestMirage();
   void Flush(const SDK::Matrix4x4 &viewMatrix, const SDK::Vector3 &cameraPos,
-             int screenWidth, int screenHeight);
-  void FlushViewport(const SDK::Matrix4x4 &viewMatrix,
-                     const SDK::Vector3 &cameraPos, float viewportX,
-                     float viewportY, float viewportWidth,
-                     float viewportHeight);
+             std::span<const DeathBurst> bursts, Clock::time_point now,
+             const ChamsConfig &settings, const std::string &mapName);
+  ID3D11ShaderResourceView *FlushPreview(const SDK::Matrix4x4 &viewMatrix,
+                                         const SDK::Vector3 &cameraPos,
+                                         std::span<const DeathBurst> bursts,
+                                         Clock::time_point now, const ChamsConfig &settings,
+                                         float displayWidth, float previewScale);
 
 private:
   bool CreateShaders();
   bool CreateConstantBuffers();
   bool CreatePipelineStates();
-  bool PrepareDepthView(ID3D11RenderTargetView *target);
+  bool PrepareDepth(DepthTarget &depth, UINT width, UINT height,
+                    DXGI_SAMPLE_DESC samples);
+  bool PrepareMapDepth(UINT width, UINT height);
+  bool CreateColorTarget(ColorTarget &target, UINT width, UINT height,
+                         DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM);
+  bool PrepareOutline(EffectTargets &targets, UINT width, UINT height);
+  void DrawScreenPass(ID3D11PixelShader *shader, ID3D11ShaderResourceView *source,
+                      ID3D11ShaderResourceView *seeds = nullptr,
+                      ID3D11ShaderResourceView *radius = nullptr);
+  void RenderHalo(EffectTargets &targets, ID3D11RenderTargetView *target,
+                  const D3D11_VIEWPORT &viewport, const SDK::Vector3 &cameraPos,
+                  std::span<const DeathBurst> bursts, Clock::time_point now);
+  void RenderParticles(const DeathBurst &burst, float progress,
+                       const SDK::Vector3 &cameraPos);
+  void RenderScene(ID3D11RenderTargetView *target, EffectTargets &targets,
+                   const SDK::Matrix4x4 &viewMatrix, const SDK::Vector3 &cameraPos,
+                   std::span<const DeathBurst> bursts, Clock::time_point now,
+                   const ChamsConfig &settings, float outlineScale, float worldScale,
+                   bool useMap);
+  void BindSkinning();
   void BindMesh(const DrawCommand &command);
-  void UpdateViewProjection(const SDK::Matrix4x4 &viewMatrix, int screenWidth,
-                            int screenHeight);
+  void UpdateViewProjection(const SDK::Matrix4x4 &viewMatrix, UINT screenWidth,
+                            UINT screenHeight, const ChamsConfig &settings,
+                            float outlineScale, float worldScale,
+                            bool mapOcclusion, float mapBias);
   void UpdateBoneMatrices(std::span<const BoneMatrix3x4> matrices);
-  void UpdateMaterial(const float (&fillColor)[4], const float (&wireColor)[4],
-                      float alpha, int renderMode, int materialType,
-                      const SDK::Vector3 &cameraPos);
+  void UpdateMaterial(const DrawCommand &command, const SDK::Vector3 &cameraPos,
+                      float progress = 0.0f, float worldScale = 1.0f);
 
   // Own references to the device/context: the Renderer can be torn down and
   // recreated (device lost, resize fallback) while Chams stays alive, and a
@@ -1063,18 +1554,44 @@ private:
   ComPtr<ID3D11Device> m_device;
   ComPtr<ID3D11DeviceContext> m_context;
   ComPtr<ID3D11VertexShader> m_vertexShader;
-  ComPtr<ID3D11PixelShader> m_pixelShaderFill;
-  ComPtr<ID3D11PixelShader> m_pixelShaderWire;
+  ComPtr<ID3D11PixelShader> m_pixelShaderFill;  ComPtr<ID3D11PixelShader> m_pixelShaderWire;
+  ComPtr<ID3D11PixelShader> m_pixelShaderDepth;
+  ComPtr<ID3D11PixelShader> m_pixelShaderGlowMask;
+  ComPtr<ID3D11VertexShader> m_screenShader;
+  ComPtr<ID3D11PixelShader> m_spreadGlow;
+  ComPtr<ID3D11PixelShader> m_haloShader;
+  ComPtr<ID3D11PixelShader> m_previewShader;
+  ComPtr<ID3D11PixelShader> m_silhouetteShader;
+  ComPtr<ID3D11PixelShader> m_dyingSilhouetteShader;
+  ComPtr<ID3D11PixelShader> m_outlineShader;
+  ComPtr<ID3D11VertexShader> m_particleVertexShader;
+  ComPtr<ID3D11PixelShader> m_particlePixelShader;
+  ComPtr<ID3D11VertexShader> m_mapVertexShader;
+  ComPtr<ID3D11PixelShader> m_mapPixelShader;
   ComPtr<ID3D11InputLayout> m_inputLayout;
+  ComPtr<ID3D11InputLayout> m_particleLayout;
+  ComPtr<ID3D11InputLayout> m_mapLayout;
+  ComPtr<ID3D11Buffer> m_particleBuffer;
+  ComPtr<ID3D11SamplerState> m_sampler;
   ComPtr<ID3D11Buffer> m_cbViewProjection;
   ComPtr<ID3D11Buffer> m_cbBones;
   ComPtr<ID3D11Buffer> m_cbMaterial;
+  ComPtr<ID3D11Buffer> m_cbGlowSpread;
   ComPtr<ID3D11RasterizerState> m_rsFill;
   ComPtr<ID3D11RasterizerState> m_rsWireframe;
   ComPtr<ID3D11BlendState> m_blendState;
+  ComPtr<ID3D11BlendState> m_minBlend;
   ComPtr<ID3D11DepthStencilState> m_depthState;
-  ComPtr<ID3D11DepthStencilView> m_depthView;
-  D3D11_TEXTURE2D_DESC m_depthDesc{};
+  ComPtr<ID3D11DepthStencilState> m_depthReadOnly;
+  EffectTargets m_sceneTargets;
+  EffectTargets m_previewTargets;
+  ColorTarget m_previewLayers;
+  ColorTarget m_previewImage;
+  ColorTarget m_mapDepth;
+  UINT m_mapDepthWidth = 0;
+  UINT m_mapDepthHeight = 0;
+  MapMesh m_map;
+  std::string m_mapName;
   std::vector<DrawCommand> m_pendingDraws;
   bool m_initialized = false;
 };
@@ -1094,59 +1611,67 @@ bool GpuRenderer::Initialize(ID3D11Device *device, ID3D11DeviceContext *context)
 }
 
 void GpuRenderer::Shutdown() {
-  m_initialized = false;
-  m_vertexShader.Reset();
-  m_pixelShaderFill.Reset();
-  m_pixelShaderWire.Reset();
-  m_inputLayout.Reset();
-  m_cbViewProjection.Reset();
-  m_cbBones.Reset();
-  m_cbMaterial.Reset();
-  m_rsFill.Reset();
-  m_rsWireframe.Reset();
-  m_blendState.Reset();
-  m_depthState.Reset();
-  m_depthView.Reset();
-  m_pendingDraws.clear();
-  m_device.Reset();
-  m_context.Reset();
+  *this = {};
 }
 
 bool GpuRenderer::UploadMesh(SkinnedMesh &mesh) {
   return UploadMeshToGpu(m_device.Get(), mesh);
 }
 
-void GpuRenderer::QueueDraw(SkinnedMesh *mesh,
-                            std::vector<BoneMatrix3x4> combinedMatrices,
-                            const float (&fillColor)[4],
-                            const float (&wireColor)[4], float alpha,
-                            int renderMode, int materialType) {
-  if (!m_initialized || !mesh || !mesh->vertexBuffer || !mesh->indexBuffer ||
-      combinedMatrices.empty()) {
-    return;
+bool GpuRenderer::EnsureMap(const std::string &mapName) {
+  if (mapName == m_mapName) {
+    return m_map.IsUploaded();
   }
 
-  DrawCommand command{};
-  command.mesh = mesh;
-  command.combinedMatrices = std::move(combinedMatrices);
-  std::copy(std::begin(fillColor), std::end(fillColor), command.fillColor);
-  std::copy(std::begin(wireColor), std::end(wireColor), command.wireColor);
-  command.alpha = alpha;
-  command.renderMode = renderMode;
-  command.materialType = materialType;
+  m_map = {};
+  m_mapName = mapName;
+  if (mapName.empty()) {
+    return false;
+  }
+
+  const std::string filename = mapName + "_physics.glb";
+  std::filesystem::path path = FindAssetPath("maps", filename);
+  if (path.empty()) {
+    path = FindAssetPath("maps", mapName + ".glb");
+  }
+  if (path.empty()) {
+    Utils::Logger::Warn("Chams map asset not found: %s", filename.c_str());
+    return false;
+  }
+
+  MapMesh loaded;
+  try {
+    if (!LoadGlbMap(path, loaded) || !UploadMapToGpu(m_device.Get(), loaded)) {
+      Utils::Logger::Error("Chams map load failed: %s", filename.c_str());
+      return false;
+    }
+  } catch (const json::exception &error) {
+    Utils::Logger::Error("Chams map %s is invalid: %s", filename.c_str(),
+                         error.what());
+    return false;
+  }
+
+  m_map = std::move(loaded);
+  Utils::Logger::Info("Chams map loaded: %s (%u triangles)", mapName.c_str(),
+                      m_map.indexCount / 3);
+  return true;
+}
+
+void GpuRenderer::QueueDraw(DrawCommand command) {
+  if (!m_initialized || !command.mesh || !command.mesh->IsUploaded() ||
+      command.combinedMatrices.empty()) return;
   m_pendingDraws.push_back(std::move(command));
 }
 
 bool GpuRenderer::CreateShaders() {
   ComPtr<ID3DBlob> vsBlob;
-  ComPtr<ID3DBlob> psFillBlob;
-  ComPtr<ID3DBlob> psWireBlob;
-  ComPtr<ID3DBlob> errorBlob;
+  ComPtr<ID3DBlob> particleBlob;
 
   auto compile = [&](const char *entryPoint, const char *target,
                      ComPtr<ID3DBlob> &blob) {
+    ComPtr<ID3DBlob> errorBlob;
     const HRESULT hr = D3DCompile(
-        kShaderSource, std::strlen(kShaderSource), nullptr, nullptr, nullptr,
+        kChamsShaderSource, sizeof(kChamsShaderSource) - 1, nullptr, nullptr, nullptr,
         entryPoint, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
         blob.GetAddressOf(), errorBlob.GetAddressOf());
     if (FAILED(hr) && errorBlob) {
@@ -1158,21 +1683,32 @@ bool GpuRenderer::CreateShaders() {
     return SUCCEEDED(hr);
   };
 
-  if (!compile("VS_Skinning", "vs_5_0", vsBlob) ||
-      !compile("PS_Fill", "ps_5_0", psFillBlob) ||
-      !compile("PS_Wire", "ps_5_0", psWireBlob)) {
-    return false;
-  }
-
-  if (FAILED(m_device->CreateVertexShader(vsBlob->GetBufferPointer(),
-                                          vsBlob->GetBufferSize(), nullptr,
-                                          m_vertexShader.GetAddressOf())) ||
-      FAILED(m_device->CreatePixelShader(psFillBlob->GetBufferPointer(),
-                                         psFillBlob->GetBufferSize(), nullptr,
-                                         m_pixelShaderFill.GetAddressOf())) ||
-      FAILED(m_device->CreatePixelShader(psWireBlob->GetBufferPointer(),
-                                         psWireBlob->GetBufferSize(), nullptr,
-                                         m_pixelShaderWire.GetAddressOf()))) {
+  auto vertex = [&](const char *entry, ComPtr<ID3D11VertexShader> &shader,
+                    ComPtr<ID3DBlob> &blob) {
+    return compile(entry, "vs_5_0", blob) &&
+           SUCCEEDED(m_device->CreateVertexShader(blob->GetBufferPointer(),
+                                                  blob->GetBufferSize(), nullptr, &shader));
+  };
+  auto pixel = [&](const char *entry, ComPtr<ID3D11PixelShader> &shader) {
+    ComPtr<ID3DBlob> blob;
+    return compile(entry, "ps_5_0", blob) &&
+           SUCCEEDED(m_device->CreatePixelShader(blob->GetBufferPointer(),
+                                                 blob->GetBufferSize(), nullptr, &shader));
+  };
+  ComPtr<ID3DBlob> screenBlob;
+  ComPtr<ID3DBlob> mapBlob;
+  if (!vertex("VS_Skinning", m_vertexShader, vsBlob) ||
+      !vertex("VS_Screen", m_screenShader, screenBlob) ||
+      !vertex("VS_Particle", m_particleVertexShader, particleBlob) ||
+      !vertex("VS_Map", m_mapVertexShader, mapBlob) ||
+      !pixel("PS_Fill", m_pixelShaderFill) || !pixel("PS_Wire", m_pixelShaderWire) ||
+      !pixel("PS_Depth", m_pixelShaderDepth) || !pixel("PS_GlowMask", m_pixelShaderGlowMask) ||
+      !pixel("PS_SpreadGlow", m_spreadGlow) || !pixel("PS_Outline", m_outlineShader) ||
+      !pixel("PS_Silhouette", m_silhouetteShader) ||
+      !pixel("PS_DyingSilhouette", m_dyingSilhouetteShader) ||
+      !pixel("PS_Halo", m_haloShader) || !pixel("PS_Preview", m_previewShader) ||
+      !pixel("PS_MapDepth", m_mapPixelShader) ||
+      !pixel("PS_Particle", m_particlePixelShader)) {
     return false;
   }
 
@@ -1187,9 +1723,35 @@ bool GpuRenderer::CreateShaders() {
        D3D11_APPEND_ALIGNED_ELEMENT, D3D11_INPUT_PER_VERTEX_DATA, 0},
   };
 
+  const D3D11_INPUT_ELEMENT_DESC particleLayout[] = {
+      {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, offsetof(Particle, origin),
+       D3D11_INPUT_PER_INSTANCE_DATA, 1},
+      {"TEXCOORD", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, offsetof(Particle, rest),
+       D3D11_INPUT_PER_INSTANCE_DATA, 1},
+      {"TEXCOORD", 1, DXGI_FORMAT_R32G32B32_FLOAT, 0, offsetof(Particle, velocity),
+       D3D11_INPUT_PER_INSTANCE_DATA, 1},
+      {"TEXCOORD", 2, DXGI_FORMAT_R32_FLOAT, 0, offsetof(Particle, seed),
+       D3D11_INPUT_PER_INSTANCE_DATA, 1},
+      {"TEXCOORD", 3, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(Particle, size),
+       D3D11_INPUT_PER_INSTANCE_DATA, 1},
+  };
+
+  const D3D11_INPUT_ELEMENT_DESC mapLayout[] = {
+      {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0,
+       D3D11_INPUT_PER_VERTEX_DATA, 0},
+  };
+
   return SUCCEEDED(m_device->CreateInputLayout(
       layout, static_cast<UINT>(std::size(layout)), vsBlob->GetBufferPointer(),
-      vsBlob->GetBufferSize(), m_inputLayout.GetAddressOf()));
+      vsBlob->GetBufferSize(), m_inputLayout.GetAddressOf())) &&
+         SUCCEEDED(m_device->CreateInputLayout(
+             particleLayout, static_cast<UINT>(std::size(particleLayout)),
+             particleBlob->GetBufferPointer(), particleBlob->GetBufferSize(),
+             &m_particleLayout)) &&
+         SUCCEEDED(m_device->CreateInputLayout(
+             mapLayout, static_cast<UINT>(std::size(mapLayout)),
+             mapBlob->GetBufferPointer(), mapBlob->GetBufferSize(),
+             &m_mapLayout));
 }
 
 bool GpuRenderer::CreateConstantBuffers() {
@@ -1210,8 +1772,17 @@ bool GpuRenderer::CreateConstantBuffers() {
   }
 
   desc.ByteWidth = sizeof(CBMaterial);
-  return SUCCEEDED(
-      m_device->CreateBuffer(&desc, nullptr, m_cbMaterial.GetAddressOf()));
+  if (FAILED(m_device->CreateBuffer(&desc, nullptr, &m_cbMaterial))) return false;
+  desc.ByteWidth = 16;
+  desc.Usage = D3D11_USAGE_DEFAULT;
+  desc.CPUAccessFlags = 0;
+  if (FAILED(m_device->CreateBuffer(&desc, nullptr, &m_cbGlowSpread))) return false;
+
+  desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+  desc.Usage = D3D11_USAGE_DYNAMIC;
+  desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+  desc.ByteWidth = static_cast<UINT>(kChamsMaxParticles * sizeof(Particle));
+  return SUCCEEDED(m_device->CreateBuffer(&desc, nullptr, &m_particleBuffer));
 }
 
 bool GpuRenderer::CreatePipelineStates() {
@@ -1245,37 +1816,52 @@ bool GpuRenderer::CreatePipelineStates() {
     return false;
   }
 
+  D3D11_BLEND_DESC minBlendDesc{};
+  minBlendDesc.RenderTarget[0].BlendEnable = TRUE;
+  minBlendDesc.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
+  minBlendDesc.RenderTarget[0].DestBlend = D3D11_BLEND_ONE;
+  minBlendDesc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_MIN;
+  minBlendDesc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+  minBlendDesc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
+  minBlendDesc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_MIN;
+  minBlendDesc.RenderTarget[0].RenderTargetWriteMask =
+      D3D11_COLOR_WRITE_ENABLE_RED;
+  if (FAILED(m_device->CreateBlendState(&minBlendDesc,
+                                        m_minBlend.GetAddressOf()))) {
+    return false;
+  }
+
   D3D11_DEPTH_STENCIL_DESC depthDesc{};
   depthDesc.DepthEnable = TRUE;
   depthDesc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
   depthDesc.DepthFunc = D3D11_COMPARISON_GREATER_EQUAL;
-  return SUCCEEDED(m_device->CreateDepthStencilState(
-      &depthDesc, m_depthState.GetAddressOf()));
+  if (FAILED(m_device->CreateDepthStencilState(&depthDesc, &m_depthState))) return false;
+  depthDesc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+  if (FAILED(m_device->CreateDepthStencilState(&depthDesc, &m_depthReadOnly))) return false;
+
+  D3D11_SAMPLER_DESC sampler{};
+  sampler.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+  sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+  sampler.MaxAnisotropy = 1;
+  sampler.ComparisonFunc = D3D11_COMPARISON_NEVER;
+  sampler.MaxLOD = D3D11_FLOAT32_MAX;
+  return SUCCEEDED(m_device->CreateSamplerState(&sampler, &m_sampler));
 }
 
-bool GpuRenderer::PrepareDepthView(ID3D11RenderTargetView *target) {
-  if (!target) return false;
-  ComPtr<ID3D11Resource> resource;
-  target->GetResource(resource.GetAddressOf());
-  ComPtr<ID3D11Texture2D> texture;
-  if (FAILED(resource.As(&texture))) return false;
-
-  D3D11_TEXTURE2D_DESC color{};
-  texture->GetDesc(&color);
-  if (m_depthView && m_depthDesc.Width == color.Width &&
-      m_depthDesc.Height == color.Height &&
-      m_depthDesc.SampleDesc.Count == color.SampleDesc.Count &&
-      m_depthDesc.SampleDesc.Quality == color.SampleDesc.Quality) {
+bool GpuRenderer::PrepareDepth(DepthTarget &target, UINT width, UINT height,
+                               DXGI_SAMPLE_DESC samples) {
+  if (target.view && target.width == width && target.height == height &&
+      target.samples.Count == samples.Count && target.samples.Quality == samples.Quality) {
     return true;
   }
 
   D3D11_TEXTURE2D_DESC depth{};
-  depth.Width = color.Width;
-  depth.Height = color.Height;
+  depth.Width = width;
+  depth.Height = height;
   depth.MipLevels = 1;
   depth.ArraySize = 1;
   depth.Format = DXGI_FORMAT_D32_FLOAT;
-  depth.SampleDesc = color.SampleDesc;
+  depth.SampleDesc = samples;
   depth.BindFlags = D3D11_BIND_DEPTH_STENCIL;
   ComPtr<ID3D11Texture2D> depthTexture;
   ComPtr<ID3D11DepthStencilView> depthView;
@@ -1284,9 +1870,68 @@ bool GpuRenderer::PrepareDepthView(ID3D11RenderTargetView *target) {
                                                &depthView))) {
     return false;
   }
-  m_depthView = std::move(depthView);
-  m_depthDesc = depth;
+  target = {std::move(depthView), width, height, samples};
   return true;
+}
+
+bool GpuRenderer::PrepareMapDepth(UINT width, UINT height) {
+  if (m_mapDepth.view && m_mapDepthWidth == width && m_mapDepthHeight == height) {
+    return true;
+  }
+  if (!CreateColorTarget(m_mapDepth, width, height, DXGI_FORMAT_R32_FLOAT)) {
+    return false;
+  }
+  m_mapDepthWidth = width;
+  m_mapDepthHeight = height;
+  return true;
+}
+
+bool GpuRenderer::CreateColorTarget(ColorTarget &target, UINT width, UINT height,
+                                    DXGI_FORMAT format) {
+  D3D11_TEXTURE2D_DESC desc{};
+  desc.Width = width;
+  desc.Height = height;
+  desc.MipLevels = desc.ArraySize = 1;
+  desc.SampleDesc.Count = 1;
+  desc.Format = format;
+  desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+  ComPtr<ID3D11Texture2D> texture;
+  ColorTarget created;
+  if (FAILED(m_device->CreateTexture2D(&desc, nullptr, &texture)) ||
+      FAILED(m_device->CreateRenderTargetView(texture.Get(), nullptr, &created.view)) ||
+      FAILED(m_device->CreateShaderResourceView(texture.Get(), nullptr, &created.image))) return false;
+  target = std::move(created);
+  return true;
+}
+
+bool GpuRenderer::PrepareOutline(EffectTargets &targets, UINT width, UINT height) {
+  if (width == targets.outlineWidth && height == targets.outlineHeight) return true;
+  if (!CreateColorTarget(targets.outline, width, height, DXGI_FORMAT_R8_UNORM)) return false;
+  targets.outlineWidth = width;
+  targets.outlineHeight = height;
+  return true;
+}
+
+void GpuRenderer::DrawScreenPass(ID3D11PixelShader *shader, ID3D11ShaderResourceView *source,
+                                 ID3D11ShaderResourceView *seeds,
+                                 ID3D11ShaderResourceView *radius) {
+  m_context->IASetInputLayout(nullptr);
+  m_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  m_context->VSSetShader(m_screenShader.Get(), nullptr, 0);
+  m_context->PSSetShader(shader, nullptr, 0);
+  auto *sampler = m_sampler.Get();
+  ID3D11ShaderResourceView *images[] = {source, seeds, radius};
+  m_context->PSSetShaderResources(0, 3, images);
+  m_context->PSSetSamplers(0, 1, &sampler);
+  m_context->Draw(3, 0);
+  constexpr std::array<ID3D11ShaderResourceView *, 3> empty{};
+  m_context->PSSetShaderResources(0, static_cast<UINT>(empty.size()), empty.data());
+}
+
+void GpuRenderer::BindSkinning() {
+  m_context->IASetInputLayout(m_inputLayout.Get());
+  m_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  m_context->VSSetShader(m_vertexShader.Get(), nullptr, 0);
 }
 
 void GpuRenderer::BindMesh(const DrawCommand &command) {
@@ -1300,7 +1945,10 @@ void GpuRenderer::BindMesh(const DrawCommand &command) {
 }
 
 void GpuRenderer::UpdateViewProjection(const SDK::Matrix4x4 &viewMatrix,
-                                       int screenWidth, int screenHeight) {
+                                       UINT screenWidth, UINT screenHeight,
+                                       const ChamsConfig &settings, float outlineScale,
+                                       float worldScale, bool mapOcclusion,
+                                       float mapBias) {
   D3D11_MAPPED_SUBRESOURCE mapped{};
   if (FAILED(m_context->Map(m_cbViewProjection.Get(), 0, D3D11_MAP_WRITE_DISCARD,
                             0, &mapped))) {
@@ -1311,8 +1959,11 @@ void GpuRenderer::UpdateViewProjection(const SDK::Matrix4x4 &viewMatrix,
   std::memcpy(data->viewProjection, viewMatrix.m, sizeof(viewMatrix.m));
   data->screenWidth = static_cast<float>(screenWidth);
   data->screenHeight = static_cast<float>(screenHeight);
-  data->pad[0] = 0.0f;
-  data->pad[1] = 0.0f;
+  data->glowWorldRadius = settings.glowRadius * worldScale / kMetersPerSourceUnit;
+  data->outlineWidth = settings.outlineWidth * outlineScale;
+  CopyColor(data->outlineColor, settings.outlineColor);
+  data->mapOcclusion = mapOcclusion ? 1 : 0;
+  data->mapBias = mapBias;
   m_context->Unmap(m_cbViewProjection.Get(), 0);
 }
 
@@ -1332,123 +1983,413 @@ void GpuRenderer::UpdateBoneMatrices(std::span<const BoneMatrix3x4> matrices) {
   m_context->Unmap(m_cbBones.Get(), 0);
 }
 
-void GpuRenderer::UpdateMaterial(const float (&fillColor)[4],
-                                 const float (&wireColor)[4], float alpha,
-                                 int renderMode, int materialType,
-                                 const SDK::Vector3 &cameraPos) {
+void GpuRenderer::UpdateMaterial(const DrawCommand &command,
+                                 const SDK::Vector3 &cameraPos, float progress,
+                                 float worldScale) {
   D3D11_MAPPED_SUBRESOURCE mapped{};
-  if (FAILED(m_context->Map(m_cbMaterial.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0,
-                            &mapped))) {
-    return;
-  }
+  if (FAILED(m_context->Map(m_cbMaterial.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return;
 
+  const auto &material = command.material;
   auto *data = static_cast<CBMaterial *>(mapped.pData);
-  std::copy(std::begin(fillColor), std::end(fillColor), data->fillColor);
-  std::copy(std::begin(wireColor), std::end(wireColor), data->wireColor);
-  data->renderMode = renderMode;
-  data->alpha = alpha;
-  data->materialType = materialType;
-  data->rimPower = 2.5f;
+  CopyColor(data->fillColor, material.fillColor);
+  CopyColor(data->occludedColor, material.occludedColor);
+  CopyColor(data->wireColor, material.wireColor);
+  CopyColor(data->gradientColor, material.gradientColor);
   data->cameraPos[0] = cameraPos.x;
   data->cameraPos[1] = cameraPos.y;
   data->cameraPos[2] = cameraPos.z;
-  data->pad = 0.0f;
+  data->alpha = material.alpha;
+  data->minHeight = command.mesh->boundsMin.z;
+  data->invHeight = 1.0f / std::max(1.0f, command.mesh->boundsMax.z - data->minHeight);
+  data->time = material.time;
+  data->deathProgress = progress;
+  data->materialType = material.materialType;
+  data->palette = material.palette;
+  data->glow = material.glow;
+  data->deathEffect = material.deathEffect;
+  data->glowStrength = material.glowStrength;
+  data->worldScale = worldScale;
+  data->hidden = material.hidden ? 1.0f : 0.0f;
+  data->materialStrength = material.materialStrength;
+  data->paletteStrength = material.paletteStrength;
+  data->glowRim = material.glowRim;
+  data->gradientDirection = material.gradientDirection;
+  data->reverseGradient = material.reverseGradient ? 1 : 0;
   m_context->Unmap(m_cbMaterial.Get(), 0);
 }
 
-void GpuRenderer::Flush(const SDK::Matrix4x4 &viewMatrix,
-                        const SDK::Vector3 &cameraPos, int screenWidth,
-                        int screenHeight) {
-  FlushViewport(viewMatrix, cameraPos, 0.0f, 0.0f,
-                static_cast<float>(screenWidth),
-                static_cast<float>(screenHeight));
+float BurstProgress(const DeathBurst &burst, Clock::time_point now) {
+  return std::clamp(std::chrono::duration<float>(now - burst.start).count() /
+                        burst.duration, 0.0f, 1.0f);
 }
 
-void GpuRenderer::FlushViewport(const SDK::Matrix4x4 &viewMatrix,
-                                 const SDK::Vector3 &cameraPos, float viewportX,
-                                 float viewportY, float viewportWidth,
-                                 float viewportHeight) {
-  if (!m_initialized || !m_context || m_pendingDraws.empty()) {
-    // Drop queued draws when we cannot flush; otherwise a long init failure
-    // window would accumulate unbounded pending draw commands.
-    m_pendingDraws.clear();
-    return;
+void GpuRenderer::RenderHalo(EffectTargets &targets, ID3D11RenderTargetView *target,
+                              const D3D11_VIEWPORT &viewport,
+                              const SDK::Vector3 &cameraPos,
+                              std::span<const DeathBurst> bursts, Clock::time_point now) {
+  const bool liveGlow = std::ranges::any_of(m_pendingDraws,
+      [](const auto &command) { return command.material.glow != 0; });
+  const bool deathGlow = std::ranges::any_of(bursts, [now](const auto &burst) {
+    return burst.pose.material.glow != 0 && BurstProgress(burst, now) < 0.38f;
+  });
+  if (!liveGlow && !deathGlow) return;
+
+  const auto width = static_cast<UINT>(std::ceil(viewport.Width * 0.5f));
+  const auto height = static_cast<UINT>(std::ceil(viewport.Height * 0.5f));
+  if (width != targets.glowWidth || height != targets.glowHeight) {
+    ColorTarget mask, radius;
+    std::array<ColorTarget, 2> seeds;
+    if (!CreateColorTarget(mask, width, height) ||
+        !CreateColorTarget(radius, width, height, DXGI_FORMAT_R16_FLOAT) ||
+        !CreateColorTarget(seeds[0], width, height, DXGI_FORMAT_R32G32_FLOAT) ||
+        !CreateColorTarget(seeds[1], width, height, DXGI_FORMAT_R32G32_FLOAT)) return;
+    targets.glow = std::move(mask);
+    targets.glowRadius = std::move(radius);
+    targets.glowSeeds = std::move(seeds);
+    targets.glowWidth = width;
+    targets.glowHeight = height;
+  }
+  if (!PrepareDepth(targets.glowDepth, width, height, {1, 0})) return;
+
+  const D3D11_VIEWPORT half{0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
+  const float transparent[4]{};
+  ID3D11RenderTargetView *mask[] = {targets.glow.view.Get(), targets.glowRadius.view.Get(),
+                                   targets.glowSeeds[0].view.Get()};
+  auto *depth = targets.glowDepth.view.Get();
+  for (auto *layer : mask) m_context->ClearRenderTargetView(layer, transparent);
+  m_context->ClearDepthStencilView(depth, D3D11_CLEAR_DEPTH, 0.0f, 0);
+  m_context->OMSetRenderTargets(3, mask, depth);
+  m_context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+  m_context->OMSetDepthStencilState(m_depthState.Get(), 0);
+  m_context->RSSetViewports(1, &half);
+  m_context->RSSetState(m_rsFill.Get());
+  BindSkinning();
+  m_context->PSSetShader(m_pixelShaderGlowMask.Get(), nullptr, 0);
+  auto maskMesh = [&](const DrawCommand &command, float progress) {
+    if (command.material.glow == 0) return;
+    BindMesh(command);
+    UpdateMaterial(command, cameraPos, progress);
+    m_context->DrawIndexed(command.mesh->indexCount, 0, 0);
+  };
+  for (const auto &command : m_pendingDraws) maskMesh(command, 0.0f);
+  for (const auto &burst : bursts) {
+    const float progress = BurstProgress(burst, now);
+    if (progress < 0.38f) maskMesh(burst.pose, progress);
   }
 
-  auto *renderTarget = Render::Renderer::GetRenderTarget();
-  if (!renderTarget) {
-    m_pendingDraws.clear();
-    return;
+  // Spread the nearest silhouette coordinates across the half-resolution image.
+  // The chosen texel retains its own palette color and projected world radius.
+  size_t source = 0;
+  m_context->PSSetConstantBuffers(3, 1, m_cbGlowSpread.GetAddressOf());
+  for (const int step : {64, 32, 16, 8, 4, 2, 1}) {
+    const std::array<int, 4> constants{step};
+    m_context->UpdateSubresource(m_cbGlowSpread.Get(), 0, nullptr, constants.data(), 0, 0);
+    auto *next = targets.glowSeeds[1 - source].view.Get();
+    m_context->OMSetRenderTargets(1, &next, nullptr);
+    DrawScreenPass(m_spreadGlow.Get(), nullptr, targets.glowSeeds[source].image.Get());
+    source = 1 - source;
   }
-  Render::Renderer::BeginFrame();
-  RendererStateGuard guard(m_context.Get());
-  const bool useDepth = PrepareDepthView(renderTarget);
 
-  D3D11_VIEWPORT viewport{};
-  viewport.TopLeftX = viewportX;
-  viewport.TopLeftY = viewportY;
-  viewport.Width = viewportWidth;
-  viewport.Height = viewportHeight;
-  viewport.MinDepth = 0.0f;
-  viewport.MaxDepth = 1.0f;
+  m_context->OMSetRenderTargets(1, &target, nullptr);
+  m_context->OMSetBlendState(m_blendState.Get(), nullptr, 0xFFFFFFFFu);
   m_context->RSSetViewports(1, &viewport);
+  DrawScreenPass(m_haloShader.Get(), targets.glow.image.Get(), targets.glowSeeds[source].image.Get(),
+                 targets.glowRadius.image.Get());
+}
 
-  m_context->IASetInputLayout(m_inputLayout.Get());
-  m_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-  m_context->VSSetShader(m_vertexShader.Get(), nullptr, 0);
+void GpuRenderer::RenderParticles(const DeathBurst &burst, float progress,
+                                   const SDK::Vector3 &cameraPos) {
+  if (burst.particles.empty() || progress >= 1.0f) return;
+  D3D11_MAPPED_SUBRESOURCE mapped{};
+  if (FAILED(m_context->Map(m_particleBuffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return;
+  std::memcpy(mapped.pData, burst.particles.data(), burst.particles.size() * sizeof(Particle));
+  m_context->Unmap(m_particleBuffer.Get(), 0);
 
-  float blendFactor[4] = {0, 0, 0, 0};
-  m_context->OMSetBlendState(m_blendState.Get(), blendFactor, 0xFFFFFFFFu);
-  m_context->OMSetDepthStencilState(useDepth ? m_depthState.Get() : nullptr, 0);
+  const UINT stride = sizeof(Particle);
+  const UINT offset = 0;
+  auto *vertices = m_particleBuffer.Get();
+  UpdateMaterial(burst.pose, cameraPos, progress, burst.scale);
+  m_context->IASetVertexBuffers(0, 1, &vertices, &stride, &offset);
+  m_context->DrawInstanced(4, static_cast<UINT>(burst.particles.size()), 0, 0);
+}
 
-  UpdateViewProjection(viewMatrix, static_cast<int>(viewportWidth),
-                       static_cast<int>(viewportHeight));
+void GpuRenderer::Flush(const SDK::Matrix4x4 &viewMatrix, const SDK::Vector3 &cameraPos,
+                        std::span<const DeathBurst> bursts, Clock::time_point now,
+                        const ChamsConfig &settings, const std::string &mapName) {
+  auto *target = Render::Renderer::GetRenderTarget();
+  if (target && (!m_pendingDraws.empty() || !bursts.empty())) {
+    const bool useMap = settings.mapOcclusion && EnsureMap(mapName);
+    Render::Renderer::BeginFrame();
+    RenderScene(target, m_sceneTargets, viewMatrix, cameraPos, bursts, now, settings, 1.0f, 1.0f,
+                useMap);
+  }
+  m_pendingDraws.clear();
+}
 
-  ID3D11Buffer *vsBuffers[3] = {m_cbViewProjection.Get(), m_cbBones.Get(),
-                                m_cbMaterial.Get()};
-  ID3D11Buffer *psBuffers[3] = {nullptr, nullptr, m_cbMaterial.Get()};
+ID3D11ShaderResourceView *GpuRenderer::FlushPreview(
+    const SDK::Matrix4x4 &viewMatrix, const SDK::Vector3 &cameraPos,
+    std::span<const DeathBurst> bursts, Clock::time_point now, const ChamsConfig &settings,
+    float displayWidth, float previewScale) {
+  if (!m_previewImage.view) {
+    ColorTarget layers, image;
+    if (!CreateColorTarget(layers, kPreviewWidth, kPreviewHeight, DXGI_FORMAT_R16G16B16A16_FLOAT) ||
+        !CreateColorTarget(image, kPreviewWidth, kPreviewHeight)) {
+      m_pendingDraws.clear();
+      return nullptr;
+    }
+    m_previewLayers = std::move(layers);
+    m_previewImage = std::move(image);
+  }
+  const float transparent[4]{};
+  m_context->ClearRenderTargetView(m_previewLayers.view.Get(), transparent);
+  const float pixelScale = std::clamp(kPreviewWidth / std::max(displayWidth, 1.0f), 0.75f, 2.5f);
+  RenderScene(m_previewLayers.view.Get(), m_previewTargets, viewMatrix, cameraPos, bursts, now,
+              settings, pixelScale, previewScale, false);
+  m_pendingDraws.clear();
+
+  // The scene composites into premultiplied RGBA. ImGui's image blend expects straight alpha.
+  RendererStateGuard guard(m_context.Get());
+  const D3D11_VIEWPORT viewport{0, 0, kPreviewWidth, kPreviewHeight, 0, 1};
+  auto *output = m_previewImage.view.Get();
+  m_context->RSSetViewports(1, &viewport);
+  m_context->RSSetState(m_rsFill.Get());
+  m_context->OMSetRenderTargets(1, &output, nullptr);
+  m_context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+  DrawScreenPass(m_previewShader.Get(), m_previewLayers.image.Get());
+  return m_previewImage.image.Get();
+}
+
+void GpuRenderer::RenderScene(ID3D11RenderTargetView *target, EffectTargets &targets,
+                               const SDK::Matrix4x4 &viewMatrix, const SDK::Vector3 &cameraPos,
+                               std::span<const DeathBurst> bursts, Clock::time_point now,
+                               const ChamsConfig &settings, float outlineScale, float worldScale,
+                               bool useMap) {
+  ComPtr<ID3D11Resource> colorResource;
+  target->GetResource(&colorResource);
+  ComPtr<ID3D11Texture2D> texture;
+  if (FAILED(colorResource.As(&texture))) return;
+  D3D11_TEXTURE2D_DESC desc{};
+  texture->GetDesc(&desc);
+
+  RendererStateGuard guard(m_context.Get());
+  const D3D11_VIEWPORT viewport{0, 0, static_cast<float>(desc.Width),
+                                static_cast<float>(desc.Height), 0, 1};
+  const bool mapActive = useMap && PrepareMapDepth(desc.Width, desc.Height);
+  UpdateViewProjection(viewMatrix, desc.Width, desc.Height, settings, outlineScale,
+                       worldScale, mapActive, settings.mapOcclusionBias);
+  ID3D11Buffer *vsBuffers[] = {m_cbViewProjection.Get(), m_cbBones.Get(), m_cbMaterial.Get()};
+  ID3D11Buffer *psBuffers[] = {m_cbViewProjection.Get(), nullptr, m_cbMaterial.Get()};
   m_context->VSSetConstantBuffers(0, 3, vsBuffers);
   m_context->PSSetConstantBuffers(0, 3, psBuffers);
 
-  if (useDepth) {
-    // Populate depth first so translucent rear surfaces never blend into the
-    // front of the same mesh due to triangle submission order.
-    m_context->ClearDepthStencilView(m_depthView.Get(), D3D11_CLEAR_DEPTH, 0.0f, 0);
-    m_context->OMSetRenderTargets(0, nullptr, m_depthView.Get());
-    m_context->RSSetState(m_rsFill.Get());
-    m_context->PSSetShader(nullptr, nullptr, 0);
+  m_context->RSSetViewports(1, &viewport);
+  m_context->RSSetState(m_rsFill.Get());
+
+  if (mapActive) {
+    // Rasterize the map's collision geometry once, keeping the nearest view
+    // depth per pixel. Chams compares each fragment against this buffer.
+    const float farDepth[4] = {1.0e30f, 1.0e30f, 1.0e30f, 1.0e30f};
+    m_context->ClearRenderTargetView(m_mapDepth.view.Get(), farDepth);
+    auto *mapTarget = m_mapDepth.view.Get();
+    m_context->OMSetRenderTargets(1, &mapTarget, nullptr);
+    m_context->OMSetBlendState(m_minBlend.Get(), nullptr, 0xFFFFFFFFu);
+    m_context->OMSetDepthStencilState(nullptr, 0);
+    m_context->IASetInputLayout(m_mapLayout.Get());
+    m_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    m_context->VSSetShader(m_mapVertexShader.Get(), nullptr, 0);
+    m_context->PSSetShader(m_mapPixelShader.Get(), nullptr, 0);
+    UINT mapStride = sizeof(float) * 3;
+    UINT mapOffset = 0;
+    auto *mapVertices = m_map.vertexBuffer.Get();
+    m_context->IASetVertexBuffers(0, 1, &mapVertices, &mapStride, &mapOffset);
+    m_context->IASetIndexBuffer(m_map.indexBuffer.Get(), DXGI_FORMAT_R32_UINT, 0);
+    m_context->DrawIndexed(m_map.indexCount, 0, 0);
+  }
+
+  BindSkinning();
+  auto *depth = PrepareDepth(targets.depth, desc.Width, desc.Height, desc.SampleDesc)
+                    ? targets.depth.view.Get() : nullptr;
+  const bool drawOutline = settings.outline && settings.outlineColor[3] > 0.0f &&
+      depth && desc.SampleDesc.Count == 1 &&
+      (!m_pendingDraws.empty() || std::ranges::any_of(bursts, [now](const auto &burst) {
+        return BurstProgress(burst, now) < 0.38f;
+      })) &&
+      PrepareOutline(targets, desc.Width, desc.Height);
+
+  if (depth) {
+    // Generate the silhouette alongside the depth prepass.
+    m_context->ClearDepthStencilView(depth, D3D11_CLEAR_DEPTH, 0.0f, 0);
+    if (drawOutline) {
+      auto *mask = targets.outline.view.Get();
+      const float empty[4]{};
+      m_context->ClearRenderTargetView(mask, empty);
+      m_context->OMSetRenderTargets(1, &mask, depth);
+      m_context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+    } else {
+      m_context->OMSetRenderTargets(0, nullptr, depth);
+    }
+    m_context->OMSetDepthStencilState(m_depthState.Get(), 0);
+    m_context->PSSetShader(drawOutline ? m_silhouetteShader.Get() : nullptr, nullptr, 0);
     for (const auto &command : m_pendingDraws) {
-      if (command.renderMode == 1) continue;
       BindMesh(command);
       m_context->DrawIndexed(command.mesh->indexCount, 0, 0);
     }
+    m_context->PSSetShader(drawOutline ? m_dyingSilhouetteShader.Get() : m_pixelShaderDepth.Get(),
+                           nullptr, 0);
+    for (const auto &burst : bursts) {
+      const float progress = BurstProgress(burst, now);
+      if (progress >= 0.38f) continue;
+      BindMesh(burst.pose);
+      UpdateMaterial(burst.pose, cameraPos, progress);
+      m_context->DrawIndexed(burst.pose.mesh->indexCount, 0, 0);
+    }
   }
 
-  m_context->OMSetRenderTargets(1, &renderTarget,
-                                 useDepth ? m_depthView.Get() : nullptr);
-  for (const auto &command : m_pendingDraws) {
+  m_context->OMSetBlendState(m_blendState.Get(), nullptr, 0xFFFFFFFFu);
+  if (drawOutline) {
+    m_context->OMSetRenderTargets(1, &target, nullptr);
+    DrawScreenPass(m_outlineShader.Get(), targets.outline.image.Get());
+  }
+  RenderHalo(targets, target, viewport, cameraPos, bursts, now);
+  BindSkinning();
+  m_context->OMSetRenderTargets(1, &target, depth);
+  ID3D11ShaderResourceView *mapDepthView =
+      mapActive ? m_mapDepth.image.Get() : nullptr;
+  m_context->PSSetShaderResources(3, 1, &mapDepthView);
+  m_context->OMSetDepthStencilState(depth ? m_depthReadOnly.Get() : nullptr, 0);
+  auto drawMesh = [&](const DrawCommand &command, float progress) {
     BindMesh(command);
-    if (command.renderMode == 0 || command.renderMode == 2) {
-      UpdateMaterial(command.fillColor, command.wireColor, command.alpha, 0,
-                     command.materialType, cameraPos);
-      m_context->RSSetState(m_rsFill.Get());
-      m_context->PSSetShader(m_pixelShaderFill.Get(), nullptr, 0);
-      m_context->DrawIndexed(command.mesh->indexCount, 0, 0);
-    }
-
-    if (command.renderMode == 1 || command.renderMode == 2) {
-      UpdateMaterial(command.fillColor, command.wireColor, command.alpha, 1,
-                     command.materialType, cameraPos);
+    UpdateMaterial(command, cameraPos, progress);
+    m_context->RSSetState(m_rsFill.Get());
+    m_context->PSSetShader(m_pixelShaderFill.Get(), nullptr, 0);
+    m_context->DrawIndexed(command.mesh->indexCount, 0, 0);
+    if (command.material.wireframe) {
       m_context->RSSetState(m_rsWireframe.Get());
       m_context->PSSetShader(m_pixelShaderWire.Get(), nullptr, 0);
       m_context->DrawIndexed(command.mesh->indexCount, 0, 0);
     }
+  };
+  for (const auto &command : m_pendingDraws) drawMesh(command, 0.0f);
+  for (const auto &burst : bursts) {
+    const float progress = BurstProgress(burst, now);
+    if (progress < 0.38f) drawMesh(burst.pose, progress);
   }
 
-  m_pendingDraws.clear();
+  if (!bursts.empty()) {
+    m_context->RSSetState(m_rsFill.Get());
+    m_context->IASetInputLayout(m_particleLayout.Get());
+    m_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    m_context->VSSetShader(m_particleVertexShader.Get(), nullptr, 0);
+    m_context->PSSetShader(m_particlePixelShader.Get(), nullptr, 0);
+    for (const auto &burst : bursts) {
+      RenderParticles(burst, BurstProgress(burst, now), cameraPos);
+    }
+  }
+}
+
+bool GpuRenderer::TestMirage() {
+  SkinnedMesh mesh;
+  const auto agentPath = FindAssetPath("player_preview", std::string(kDefaultCtModel) + ".glb");
+  if (!EnsureMap("de_mirage") || !LoadGlbMesh(agentPath, mesh) || !UploadMesh(mesh)) {
+    return false;
+  }
+
+  // The collision mesh has a wall cap at (-1620, 620, 250.25). Center the
+  // agent just beyond it so that the wall masks the lower half of the model.
+  constexpr SDK::Vector3 camera{-1620.0f, 540.0f, 250.25f};
+  constexpr SDK::Vector3 center{-1620.0f, 640.0f, 250.25f};
+  const auto meshCenter = (mesh.boundsMin + mesh.boundsMax) * 0.5f;
+  const auto transform = MakePreviewTransform(1.0f, 0.0f, center - meshCenter);
+  constexpr UINT side = 256;
+  const auto view = BuildPreviewViewProjection(1.0f, camera, center);
+  ColorTarget color;
+  if (!CreateColorTarget(color, side, side)) return false;
+  ComPtr<ID3D11Resource> resource;
+  color.view->GetResource(&resource);
+  D3D11_TEXTURE2D_DESC desc{};
+  desc.Width = side;
+  desc.Height = side;
+  desc.MipLevels = 1;
+  desc.ArraySize = 1;
+  desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+  desc.SampleDesc.Count = 1;
+  desc.Usage = D3D11_USAGE_STAGING;
+  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ComPtr<ID3D11Texture2D> staging;
+  if (FAILED(m_device->CreateTexture2D(&desc, nullptr, &staging))) return false;
+
+  ChamsConfig settings;
+  settings.materialType = 0;
+  settings.visibleCheck = false;
+  const auto render = [&](bool useMap) {
+    constexpr float clear[4]{};
+    m_context->ClearRenderTargetView(color.view.Get(), clear);
+    QueueDraw({&mesh, std::vector<BoneMatrix3x4>(mesh.rig.size(), transform),
+               MakeMaterial(settings, false, false, 0.0f)});
+    RenderScene(color.view.Get(), m_sceneTargets, view, camera, {}, Clock::now(), settings,
+                1.0f, 1.0f, useMap);
+    m_pendingDraws.clear();
+    m_context->CopyResource(staging.Get(), resource.Get());
+
+    std::array<unsigned, 2> counts{};
+    D3D11_MAPPED_SUBRESOURCE pixels{};
+    if (FAILED(m_context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &pixels))) return counts;
+    for (UINT y = 0; y < side; ++y) {
+      const auto *row = static_cast<const uint8_t *>(pixels.pData) + y * pixels.RowPitch;
+      for (UINT x = 0; x < side; ++x) {
+        const auto *pixel = row + x * 4;
+        if (pixel[3] != 255 || pixel[2] != 0) continue;
+        if (pixel[0] == 255 && pixel[1] == 0) ++counts[0];
+        if (pixel[0] == 0 && pixel[1] == 255) ++counts[1];
+      }
+    }
+    m_context->Unmap(staging.Get(), 0);
+    return counts;
+  };
+
+  CopyColor(settings.fillColor, {1, 0, 0, 1});
+  CopyColor(settings.hiddenColor, {0, 1, 0, 1});
+  const auto [visible, hidden] = render(true);
+  CopyColor(settings.fillColor, {0, 1, 0, 1});
+  CopyColor(settings.hiddenColor, {1, 0, 0, 1});
+  const auto [swappedHidden, swappedVisible] = render(true);
+  const auto [disabledHidden, disabledVisible] = render(false);
+  Utils::Logger::Info("Mirage SAS pixels: %u visible, %u hidden; swapped: %u visible, %u hidden; "
+                      "without map: %u visible, %u hidden", visible, hidden, swappedVisible,
+                      swappedHidden, disabledVisible, disabledHidden);
+  return visible > 100 && hidden > 100 && swappedVisible == visible && swappedHidden == hidden &&
+         disabledVisible == visible + hidden && disabledHidden == 0;
 }
 
 } // namespace
+
+bool Chams::TestMapOcclusion() {
+  ComPtr<ID3D11Device> device;
+  ComPtr<ID3D11DeviceContext> context;
+  GpuRenderer renderer;
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+                               D3D11_SDK_VERSION, &device, nullptr, &context)) ||
+      !renderer.Initialize(device.Get(), context.Get())) {
+    Utils::Logger::Error("Chams map self-test failed to initialize Direct3D 11 WARP");
+    return false;
+  }
+
+  constexpr std::string_view suffix = "_physics.glb";
+  const auto mapsPath = FindAssetPath("maps", "de_mirage_physics.glb").parent_path();
+  if (mapsPath.empty()) {
+    Utils::Logger::Error("Chams map self-test could not locate Mirage geometry");
+    return false;
+  }
+  unsigned count = 0;
+  for (const auto &entry : std::filesystem::directory_iterator(mapsPath)) {
+    const auto name = entry.path().filename().string();
+    if (!entry.is_regular_file() || !name.ends_with(suffix)) continue;
+    if (!renderer.EnsureMap(name.substr(0, name.size() - suffix.size()))) return false;
+    ++count;
+  }
+  Utils::Logger::Info("Chams map self-test loaded %u collision maps", count);
+  return renderer.TestMirage();
+}
 
 class Chams::Impl {
 public:
@@ -1488,146 +2429,162 @@ public:
     failed = false;
     tMesh = nullptr;
     ctMesh = nullptr;
+    ResetDeathEffects();
+    previewBursts.clear();
     meshes.clear();
     gpuRenderer.Shutdown();
     resourceDevice.Reset();
   }
 
-  void SetFrameSettings(const ChamsSnapshot &settings) {
-    frameSettings = settings;
-  }
-  bool CanRenderPreview() const {
-    return ready && (tMesh || ctMesh);
+  void ResetDeathEffects() {
+    livePoses.clear();
+    seenDeaths.clear();
+    bursts.clear();
+    gameEntityList = 0;
+    gameTeam = 0;
   }
 
-  void Render(const Core::GameSnapshot &snapshot,
-              const ChamsSnapshot &settings) {
-    if (!ready) {
-      return;
+  void Render(const Core::GameSnapshot &snapshot, const ChamsConfig &settings) {
+    if (gameEntityList != snapshot.entityList || gameTeam != snapshot.localTeam ||
+        settings.deathEffect == 0) {
+      ResetDeathEffects();
+      gameEntityList = snapshot.entityList;
+      gameTeam = snapshot.localTeam;
     }
-
-    const int screenWidth = Render::Overlay::GetGameWidth();
-    const int screenHeight = Render::Overlay::GetGameHeight();
-    if (screenWidth <= 0 || screenHeight <= 0) {
-      return;
+    const auto now = Clock::now();
+    if (settings.deathEffect != 0) {
+      UpdateDeathEffects(snapshot, settings, now);
     }
+    const float time = AnimationTime(now, settings.animationSpeed);
 
     for (const auto &player : snapshot.players) {
-      if (!player.IsValid() || !player.IsAlive()) {
-        continue;
-      }
-      if (player.isTeammate && !settings.showTeammates) {
-        continue;
-      }
-
-      if (player.distance > Core::Constants::ESP_MAX_DISTANCE_UNITS / 100.0f) {
-        continue;
-      }
+      if (!player.IsValid() || !player.IsAlive() ||
+          (player.isTeammate && !settings.showTeammates) ||
+          player.distance > Core::Constants::ESP_MAX_DISTANCE_UNITS / 100.0f) continue;
 
       SkinnedMesh *mesh = SelectMesh(player.team, player.modelName);
-      if (!mesh) {
-        continue;
+      if (!mesh) continue;
+      DrawCommand command{mesh, std::vector<BoneMatrix3x4>(mesh->rig.size()),
+                         MakeMaterial(settings, player.isTeammate,
+                                      settings.visibleCheck && !player.isSpotted, time)};
+      if (!ChamsPose::BuildAgentSkinMatrices(mesh->bindPositions, mesh->modelBoneOrder, mesh->rig,
+          player.bonePositions, player.boneTransforms, player.position, command.combinedMatrices)) continue;
+      if (!player.isTeammate && settings.deathEffect != 0) {
+        auto &sample = livePoses[player.pawnHandle];
+        sample.address = player.address;
+        sample.time = now;
+        sample.center = player.position + SDK::Vector3{0.0f, 0.0f, 38.0f};
+        sample.pose = command;
       }
-      const auto pose = ChamsPose::BuildSkinMatrices(
-          mesh->bindPositions, player.bonePositions, player.position,
-          &mesh->modelBoneOrder);
-      if (!pose) continue;
-      std::vector<BoneMatrix3x4> combined;
-      combined.reserve(mesh->jointToBodyBone.size());
-      for (const int bone : mesh->jointToBodyBone) {
-        combined.push_back((*pose)[bone]);
-      }
-
-      const float (&fillColor)[4] = player.isTeammate
-                                        ? (settings.visibleCheck
-                                               ? (player.isSpotted
-                                                      ? settings.fillColorTeam
-                                                      : settings.hiddenColorTeam)
-                                               : settings.fillColorTeam)
-                                        : (settings.visibleCheck
-                                               ? (player.isSpotted ? settings.fillColor
-                                                                   : settings.hiddenColor)
-                                               : settings.fillColor);
-      const int renderMode = settings.wireframe ? 2 : 0;
-      gpuRenderer.QueueDraw(mesh, std::move(combined), fillColor, settings.wireColor,
-                            settings.alpha, renderMode, settings.materialType);
+      gpuRenderer.QueueDraw(std::move(command));
     }
 
-    gpuRenderer.Flush(snapshot.viewMatrix, snapshot.localEyePos, screenWidth,
-                      screenHeight);
+    gpuRenderer.Flush(snapshot.viewMatrix, snapshot.localEyePos, bursts, now, settings,
+                      snapshot.mapName);
   }
 
-  bool RenderPreview(float x, float y, float width, float height,
-                     bool teammate) {
-    if (!CanRenderPreview() || width <= 8.0f || height <= 8.0f) {
-      return false;
+  ID3D11ShaderResourceView *RenderPreview(const ChamsConfig &settings,
+                                         ChamsPreviewOptions options) {
+    auto *mesh = options.teammate ? ctMesh : tMesh;
+    if (!mesh) mesh = options.teammate ? tMesh : ctMesh;
+    if (!mesh) return nullptr;
+
+    const auto now = Clock::now();
+    const float time = AnimationTime(now, settings.animationSpeed);
+    if (settings.deathEffect == 0 || options.teammate != previewTeammate ||
+        options.spotted != previewSpotted ||
+        (!previewBursts.empty() && BurstProgress(previewBursts.front(), now) >= 1.0f)) {
+      previewBursts.clear();
+    }
+    previewTeammate = options.teammate;
+    previewSpotted = options.spotted;
+
+    const auto center = (mesh->boundsMin + mesh->boundsMax) * 0.5f;
+    const auto extents = mesh->boundsMax - mesh->boundsMin;
+    const float previewScale = 1.75f / std::max({extents.x, extents.y, extents.z, 1.0f});
+    auto transform = MakePreviewTransform(previewScale, -1.45f, {});
+    for (int i = 0; i < 3; ++i) {
+      transform.m[i][3] = -(transform.m[i][0] * center.x +
+                            transform.m[i][1] * center.y + transform.m[i][2] * center.z);
+    }
+    constexpr SDK::Vector3 target{0.0f, 0.0f, 0.03f};
+    constexpr float distance = 3.25f;
+    const float elevation = options.pitch + 0.045f;
+    const float horizontalDistance = distance * std::cos(elevation);
+    const SDK::Vector3 camera{
+        horizontalDistance * std::sin(options.yaw),
+        -horizontalDistance * std::cos(options.yaw),
+        target.z + distance * std::sin(elevation)};
+    const auto view = BuildPreviewViewProjection(
+        static_cast<float>(kPreviewWidth) / kPreviewHeight, camera, target);
+    const bool hidden = (settings.mapOcclusion || settings.visibleCheck) && !options.spotted;
+    DrawCommand pose{mesh, std::vector<BoneMatrix3x4>(mesh->rig.size(), transform),
+                     MakeMaterial(settings, options.teammate, hidden, time)};
+
+    if (options.playDeath && settings.deathEffect != 0) {
+      previewBursts.clear();
+      previewBursts.push_back(MakeDeathBurst(std::move(pose), {}, now, settings, previewScale, 583));
+    } else if (previewBursts.empty()) {
+      gpuRenderer.QueueDraw(std::move(pose));
     }
 
-    ChamsSnapshot settings = frameSettings;
-    if (!settings.enabled) {
-      settings.wireframe = false;
-      settings.visibleCheck = false;
-      settings.materialType = 1;
-      settings.alpha = 1.0f;
-      const float neutral[4] = {0.86f, 0.89f, 0.94f, 1.0f};
-      const float neutralWire[4] = {0.20f, 0.24f, 0.30f, 0.0f};
-      CopyColor(settings.fillColor, neutral);
-      CopyColor(settings.fillColorTeam, neutral);
-      CopyColor(settings.hiddenColor, neutral);
-      CopyColor(settings.hiddenColorTeam, neutral);
-      CopyColor(settings.wireColor, neutralWire);
-    }
+    return gpuRenderer.FlushPreview(view, camera, previewBursts, now, settings, options.displayWidth,
+                                    previewScale);
+  }
 
-    SkinnedMesh *mesh = teammate ? ctMesh : tMesh;
-    if (!mesh) return false;
-    std::vector<BoneMatrix3x4> combined(mesh->jointToBodyBone.size());
-
-    const SDK::Vector3 center = {(mesh->boundsMin.x + mesh->boundsMax.x) * 0.5f,
-                                 (mesh->boundsMin.y + mesh->boundsMax.y) * 0.5f,
-                                 (mesh->boundsMin.z + mesh->boundsMax.z) * 0.5f};
-    const SDK::Vector3 extents = {mesh->boundsMax.x - mesh->boundsMin.x,
-                                  mesh->boundsMax.y - mesh->boundsMin.y,
-                                  mesh->boundsMax.z - mesh->boundsMin.z};
-    const float maxExtent =
-        (std::max)(extents.x, (std::max)(extents.y, extents.z));
-    const float previewScale =
-        maxExtent > 0.001f ? (1.85f / maxExtent) : 0.02f;
-    const float yaw = teammate ? -0.70f : 0.70f;
-    const SDK::Vector3 translation = {-center.x * previewScale,
-                                      -center.y * previewScale,
-                                      -mesh->boundsMin.z * previewScale - 0.95f};
-    const BoneMatrix3x4 rootTransform =
-        MakePreviewTransform(previewScale, yaw, translation);
-
-    for (auto &matrix : combined) {
-      matrix = rootTransform;
-    }
-
-    const float aspect = width / (std::max)(1.0f, height);
-    const float targetHeight =
-        (mesh->boundsMax.z - mesh->boundsMin.z) * previewScale * 0.60f;
-    const SDK::Vector3 cameraTarget = {0.0f, 0.0f, targetHeight};
-    const SDK::Vector3 cameraPos = {0.0f, -2.90f, targetHeight + 0.24f};
-    const SDK::Matrix4x4 viewProjection =
-        BuildPreviewViewProjection(aspect, cameraPos, cameraTarget);
-
-    const float (&fillColor)[4] = teammate ? settings.fillColorTeam
-                                           : settings.fillColor;
-    const int renderMode = settings.wireframe ? 2 : 0;
-    gpuRenderer.QueueDraw(mesh, std::move(combined), fillColor, settings.wireColor,
-                          settings.alpha, renderMode, settings.materialType);
-    gpuRenderer.FlushViewport(viewProjection, cameraPos, x, y, width, height);
-    return true;
+  const ChamsPose::HeadBounds *FindAgentHeadBounds(int team, std::string_view modelName) {
+    const auto *mesh = ready ? SelectMesh(team, modelName) : nullptr;
+    return mesh && mesh->headBounds ? &*mesh->headBounds : nullptr;
   }
 
 private:
+  struct PoseSample {
+    DrawCommand pose;
+    SDK::Vector3 center{};
+    Clock::time_point time{};
+    uintptr_t address = 0;
+  };
+
+  void UpdateDeathEffects(const Core::GameSnapshot &snapshot, const ChamsConfig &settings,
+                           Clock::time_point now) {
+    const auto expired = [now](const auto &time) {
+      return now - time > Core::PlayerDeathTracker::Retention;
+    };
+    std::erase_if(livePoses, [&](const auto &entry) { return expired(entry.second.time); });
+    std::erase_if(seenDeaths, [&](const auto &entry) { return expired(entry.second); });
+    std::erase_if(bursts, [now](const auto &burst) { return BurstProgress(burst, now) >= 1.0f; });
+
+    for (const auto &death : snapshot.playerDeaths) {
+      if (expired(death.time)) continue;
+      const auto previous = seenDeaths.find(death.pawnHandle);
+      if (previous != seenDeaths.end() && previous->second >= death.time) continue;
+      seenDeaths[death.pawnHandle] = death.time;
+      auto last = livePoses.find(death.pawnHandle);
+      if (last == livePoses.end() || last->second.address != death.address) continue;
+
+      auto sample = std::move(last->second);
+      livePoses.erase(last);
+      sample.pose.material.deathEffect = settings.deathEffect;
+      if (bursts.size() >= kMaxBursts) bursts.erase(bursts.begin());
+      bursts.push_back(MakeDeathBurst(std::move(sample.pose), sample.center, now,
+                                      settings, 1.0f, death.pawnHandle));
+    }
+  }
+
+  float AnimationTime(Clock::time_point now, float speed) {
+    const float dt = std::chrono::duration<float>(now - lastAnimation).count();
+    lastAnimation = now;
+    animationTime += std::clamp(dt, 0.0f, 0.08f) * speed;
+    return animationTime;
+  }
+
   SkinnedMesh *GetMesh(const std::string &stem) {
     auto [entry, added] = meshes.try_emplace(stem);
     auto &mesh = entry->second;
     if (!added) return mesh.IsUploaded() ? &mesh : nullptr;
 
     const std::string filename = stem + ".glb";
-    const auto path = FindAssetPath(filename);
+    const auto path = FindAssetPath("player_preview", filename);
     if (path.empty()) {
       Utils::Logger::Warn("Chams mesh not found: %s", filename.c_str());
       return nullptr;
@@ -1648,6 +2605,8 @@ private:
       Utils::Logger::Error("Chams GPU upload failed: %s", filename.c_str());
       return nullptr;
     }
+    MeasureHeadBounds(loaded);
+    SampleMeshSurface(loaded);
     std::vector<MeshVertex>().swap(loaded.vertices);
     std::vector<uint32_t>().swap(loaded.indices);
     mesh = std::move(loaded);
@@ -1657,10 +2616,7 @@ private:
   SkinnedMesh *SelectMesh(int team, std::string_view modelName) {
     if (team != 2 && team != 3) return nullptr;
     const auto stem = AgentModelStem(team, modelName);
-    if (!stem.empty()) {
-      if (auto *mesh = GetMesh(stem)) return mesh;
-    }
-    return team == 2 ? tMesh : ctMesh;
+    return stem.empty() ? nullptr : GetMesh(stem);
   }
 
   GpuRenderer gpuRenderer;
@@ -1668,7 +2624,16 @@ private:
   std::unordered_map<std::string, SkinnedMesh> meshes;
   SkinnedMesh *tMesh = nullptr;
   SkinnedMesh *ctMesh = nullptr;
-  ChamsSnapshot frameSettings{};
+  std::unordered_map<uint32_t, PoseSample> livePoses;
+  std::unordered_map<uint32_t, Clock::time_point> seenDeaths;
+  std::vector<DeathBurst> bursts;
+  std::vector<DeathBurst> previewBursts;
+  bool previewTeammate = false;
+  bool previewSpotted = true;
+  uintptr_t gameEntityList = 0;
+  int gameTeam = 0;
+  Clock::time_point lastAnimation = Clock::now();
+  float animationTime = 0.0f;
   bool ready = false;
   bool failed = false;
 };
@@ -1694,40 +2659,33 @@ bool Chams::Warmup() {
   return m_impl->Warmup();
 }
 
-void Chams::Update(const FeatureFrame &frame) {
-  if (m_impl) {
-    m_impl->SetFrameSettings(SnapshotChams(frame.settings.chams));
-  }
+const ChamsPose::HeadBounds *Chams::FindAgentHeadBounds(int team, std::string_view modelName) {
+  return !modelName.empty() && Warmup() ? m_impl->FindAgentHeadBounds(team, modelName) : nullptr;
 }
 
+void Chams::Update(const FeatureFrame &) {}
+
 void Chams::Render(const FeatureFrame &frame, Render::DrawList &) {
-  const ChamsSnapshot settings = SnapshotChams(frame.settings.chams);
-  if (!settings.enabled || !m_impl) {
-    return;
-  }
-
+  if (!m_impl) return;
+  const auto &settings = frame.settings.chams;
   const auto &snapshot = frame.game;
-  if (snapshot.localPawn == 0) {
+  const bool reset = m_resetEffects.exchange(false);
+  if (reset || !settings.enabled || snapshot.localPawn == 0) {
+    m_impl->ResetDeathEffects();
+  }
+  if (!settings.enabled || snapshot.localPawn == 0 || !m_impl->Warmup()) {
     return;
   }
-
-  if (!m_impl->Warmup()) {
-    return;
-  }
-
   m_impl->Render(snapshot, settings);
 }
 
-bool Chams::CanRenderPreview() const {
-  return m_impl && m_impl->CanRenderPreview();
+void Chams::OnDisable() {
+  m_resetEffects.store(true);
 }
 
-bool Chams::RenderPreview(float x, float y, float width, float height,
-                          bool teammate) {
-  if (!m_impl) {
-    return false;
-  }
-  return m_impl->RenderPreview(x, y, width, height, teammate);
+ID3D11ShaderResourceView *Chams::RenderPreview(const ChamsConfig &settings,
+                                               ChamsPreviewOptions options) {
+  return Warmup() ? m_impl->RenderPreview(settings, options) : nullptr;
 }
 
 void Chams::RenderUI() {}

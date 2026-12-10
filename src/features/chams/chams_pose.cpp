@@ -120,15 +120,29 @@ constexpr Limb kLimbs[] = {
     {BONE_PELVIS, {BONE_LEG_UP_R, BONE_LEG_LO_R, BONE_ANKLE_R}},
 };
 
-// Low-detail pose order in animation/skeletons/characters/worldmodel.vnmskel.
-// The model skin has jiggle_primary before the legs. The animation rig omits
-// it and follows the legs with weapon attachments.
+// AnimGraph 2 worldmodel.vnmskel order. The first 28 joints are sampled at
+// low LOD. Finger and toe samples are available on the full-detail pose.
 constexpr std::string_view kWorldModelJoints[] = {
     "root_motion", "pelvis", "spine_0", "spine_1", "spine_2", "spine_3",
     "neck_0", "head_0", "clavicle_L", "arm_upper_L", "arm_lower_L", "hand_L",
     "clavicle_R", "arm_upper_R", "arm_lower_R", "hand_R", "leg_upper_L",
     "leg_lower_L", "ankle_L", "leg_upper_R", "leg_lower_R", "ankle_R",
+    "wpnPivot", "wpn", "wpnHand_L", "wpnHand_R", "wpnTip", "wpnEnd",
+    "finger_middle_meta_L", "finger_middle_0_L", "finger_middle_1_L", "finger_middle_2_L",
+    "finger_pinky_meta_L", "finger_pinky_0_L", "finger_pinky_1_L", "finger_pinky_2_L",
+    "finger_index_meta_L", "finger_index_0_L", "finger_index_1_L", "finger_index_2_L",
+    "finger_thumb_0_L", "finger_thumb_1_L", "finger_thumb_2_L",
+    "finger_ring_meta_L", "finger_ring_0_L", "finger_ring_1_L", "finger_ring_2_L",
+    "attachHand_L",
+    "finger_middle_meta_R", "finger_middle_0_R", "finger_middle_1_R", "finger_middle_2_R",
+    "finger_pinky_meta_R", "finger_pinky_0_R", "finger_pinky_1_R", "finger_pinky_2_R",
+    "finger_index_meta_R", "finger_index_0_R", "finger_index_1_R", "finger_index_2_R",
+    "finger_thumb_0_R", "finger_thumb_1_R", "finger_thumb_2_R",
+    "finger_ring_meta_R", "finger_ring_0_R", "finger_ring_1_R", "finger_ring_2_R",
+    "attachHand_R", "ball_L", "attachFoot_L", "ball_R", "attachFoot_R",
+    "wpnAimIntent", "attachWorld", "camera",
 };
+static_assert(std::size(kWorldModelJoints) == SDK::kWorldModelPoseSize);
 
 constexpr auto kWorldModelOrder = [] {
   ModelBoneOrder order;
@@ -139,6 +153,14 @@ constexpr auto kWorldModelOrder = [] {
     if (joint != std::end(kWorldModelJoints)) {
       order[bone.index] = static_cast<int>(joint - std::begin(kWorldModelJoints));
     }
+  }
+  return order;
+}();
+
+constexpr auto kDefaultSkinOrder = [] {
+  auto order = kWorldModelOrder;
+  for (auto &slot : order) {
+    if (slot >= 16) ++slot; // The skin inserts jiggle_primary before the legs.
   }
   return order;
 }();
@@ -181,6 +203,10 @@ struct PoseCandidate {
   BindPositions samples;
   BoneMatrix3x4 torso;
   float score;
+  bool hasPelvis;
+  bool hasNeck;
+  bool hasHead;
+  const ModelBoneOrder *order;
 };
 
 PoseCandidate EvaluatePose(const BindPositions &bind,
@@ -214,7 +240,40 @@ PoseCandidate EvaluatePose(const BindPositions &bind,
   for (const auto &limb : kLimbs) {
     score += ValidateLimb(bind, samples, limb);
   }
-  return {samples, torso, score};
+  return {samples, torso, score, pelvisFit > 0.0f, neckFit > 0.0f, headFit > 0.0f, order};
+}
+
+PoseCandidate SelectPose(const BindPositions &bind,
+                         std::span<const SDK::Vector3> observed,
+                         const SDK::Vector3 &origin,
+                         const ModelBoneOrder *modelOrder) {
+  auto selected = EvaluatePose(bind, observed, origin, nullptr);
+  if (modelOrder) {
+    const auto authored = EvaluatePose(bind, observed, origin, modelOrder);
+    if (authored.score >= selected.score) selected = authored;
+    const auto worldModel = EvaluatePose(bind, observed, origin, &kWorldModelOrder);
+    if (worldModel.score >= selected.score) selected = worldModel;
+  }
+  return selected;
+}
+
+std::optional<BoneMatrix3x4> ReadJoint(std::span<const SDK::BoneTransform> transforms,
+                                      int index, const SDK::Vector3 &origin) {
+  if (index < 0 || static_cast<size_t>(index) >= transforms.size()) return std::nullopt;
+  const auto &joint = transforms[static_cast<size_t>(index)];
+  const auto offset = joint.position - origin;
+  if (!(Dot(offset, offset) <= 108.0f * 108.0f)) return std::nullopt;
+
+  using namespace DirectX;
+  const auto q = XMVectorSet(joint.qx, joint.qy, joint.qz, joint.qw);
+  const float lengthSquared = XMVectorGetX(XMVector4LengthSq(q));
+  if (!(lengthSquared >= 0.64f && lengthSquared <= 1.44f)) return std::nullopt;
+  XMFLOAT4X4 rotation;
+  XMStoreFloat4x4(&rotation, XMMatrixTranspose(XMMatrixRotationQuaternion(XMVector4Normalize(q))));
+  BoneMatrix3x4 result{};
+  for (int i = 0; i < 3; ++i) std::copy_n(rotation.m[i], 3, result.m[i]);
+  result.SetOrigin(joint.position);
+  return result.IsValid() ? std::optional{result} : std::nullopt;
 }
 
 BoneMatrix3x4 AlignDirection(const SDK::Vector3 &from, const SDK::Vector3 &to,
@@ -305,20 +364,166 @@ void BoneMatrix3x4::To4x4RowMajor(float out[16]) const {
   out[15] = 1.0f;
 }
 
+int WorldModelBoneIndex(std::string_view name) {
+  const auto joint = std::find(std::begin(kWorldModelJoints), std::end(kWorldModelJoints), name);
+  return joint == std::end(kWorldModelJoints) ? -1 : static_cast<int>(joint - std::begin(kWorldModelJoints));
+}
+
+VisualSkeleton ResolveVisualSkeleton(std::span<const SDK::Vector3> observed,
+                                     std::span<const SDK::BoneTransform> transforms,
+                                     const SDK::Vector3 &origin) {
+  // Phoenix and SAS share these bind pivots. ESP can resolve the same rig
+  // without loading a model into the GPU.
+  constexpr auto bind = [] {
+    BindPositions points{};
+    points[BONE_PELVIS] = {-2.9f, 0, 42.8f};
+    points[BONE_SPINE_2] = {-2.3f, 0, 47.8f};
+    points[BONE_SPINE_1] = {-3.5f, 0, 58.8f};
+    points[BONE_NECK] = {-3.1f, 0, 65.3f};
+    points[BONE_HEAD] = {-1.4f, 0, 70.8f};
+    points[BONE_ARM_UP_L] = {-3.3f, 7.2f, 61.7f};
+    points[BONE_ARM_LO_L] = {-4.5f, 14.7f, 52.7f};
+    points[BONE_HAND_L] = {-1.2f, 21.0f, 44.1f};
+    points[BONE_ARM_UP_R] = {-3.3f, -7.2f, 61.7f};
+    points[BONE_ARM_LO_R] = {-4.5f, -14.7f, 52.7f};
+    points[BONE_HAND_R] = {-1.2f, -21.0f, 44.1f};
+    points[BONE_LEG_UP_L] = {-1.9f, 3.7f, 39.1f};
+    points[BONE_LEG_LO_L] = {-1.7f, 4.4f, 21.2f};
+    points[BONE_ANKLE_L] = {-3.5f, 4.5f, 4.3f};
+    points[BONE_LEG_UP_R] = {-1.9f, -3.7f, 39.1f};
+    points[BONE_LEG_LO_R] = {-1.7f, -4.4f, 21.2f};
+    points[BONE_ANKLE_R] = {-3.5f, -4.5f, 4.3f};
+    return points;
+  }();
+  const auto selected = SelectPose(bind, observed, origin, &kDefaultSkinOrder);
+  VisualSkeleton result{};
+  if (selected.score < 3.0f) return result;
+  for (const auto &bone : kBodyBones) {
+    const int index = bone.index;
+    const auto &point = selected.samples[index];
+    if (!std::isfinite(point.x) ||
+        (index == BONE_PELVIS && !selected.hasPelvis) ||
+        (index == BONE_NECK && !selected.hasNeck) ||
+        (index == BONE_HEAD && (!selected.hasNeck || !selected.hasHead))) continue;
+    if (bone.parent >= 0 &&
+        !IsPlausibleSegment(bind[index] - bind[bone.parent],
+                            point - selected.samples[bone.parent])) continue;
+    result.joints[index] = point;
+  }
+
+  const auto joint = [&](int body) -> std::optional<BoneMatrix3x4> {
+    if (!result.joints[body]) return std::nullopt;
+    return ReadJoint(transforms, selected.order ? (*selected.order)[body] : body, origin);
+  };
+  result.head = joint(BONE_HEAD);
+  for (size_t side = 0; side < result.toes.size(); ++side) {
+    const auto ankle = joint(side == 0 ? BONE_ANKLE_L : BONE_ANKLE_R);
+    if (!ankle) continue;
+
+    // The full rig publishes the ball joint. Low LOD stops before it,
+    // so use its authored offset in the live ankle frame.
+    const SDK::Vector3 offset{side == 0 ? 6.3296f : -6.3296f, 0, 0};
+    const auto predicted = ankle->TransformPoint(offset);
+    auto ball = selected.order == &kWorldModelOrder
+                    ? ReadJoint(transforms, WorldModelBoneIndex(side == 0 ? "ball_L" : "ball_R"), origin)
+                    : std::nullopt;
+    if (ball) {
+      const auto delta = ball->GetOrigin() - predicted;
+      if (Dot(delta, delta) <= 9.0f) {
+        result.toes[side] = ball->GetOrigin();
+        continue;
+      }
+    }
+    result.toes[side] = predicted;
+  }
+  return result;
+}
+
+SkeletonJoints ResolveSkeleton(std::span<const SDK::Vector3> observed,
+                               const SDK::Vector3 &origin) {
+  return ResolveVisualSkeleton(observed, {}, origin).joints;
+}
+
+bool BuildAgentSkinMatrices(const BindPositions &bind, const ModelBoneOrder &modelOrder,
+                            std::span<const SkinJoint> rig,
+                            std::span<const SDK::Vector3> positions,
+                            std::span<const SDK::BoneTransform> transforms,
+                            const SDK::Vector3 &origin,
+                            std::span<BoneMatrix3x4> skin) {
+  if (rig.empty() || rig.size() > kMaxSkinJoints || skin.size() != rig.size()) return false;
+  const auto pose = SelectPose(bind, positions, origin, &modelOrder);
+  if (!pose.hasPelvis || !pose.hasNeck || !pose.hasHead) return false;
+
+  std::array<bool, kMaxSkinJoints> measured{};
+  for (size_t i = 0; i < rig.size(); ++i) {
+    const auto &joint = rig[i];
+    int slot = joint.bodyAnchor;
+    if (pose.order == &kWorldModelOrder) slot = joint.worldIndex;
+    else if (pose.order == &modelOrder) slot = static_cast<int>(i);
+    if (joint.bodyAnchor >= 0 && !std::isfinite(pose.samples[joint.bodyAnchor].x)) continue;
+    const auto live = ReadJoint(transforms, slot, origin);
+    if (!live) continue;
+    skin[i] = live->Multiply(joint.inverseBind);
+    measured[i] = true;
+  }
+
+  // Verify that the quaternions describe the same pose as the joint centers.
+  // This rejects partial caches and rotations stored in a different space.
+  for (const int anchor : {BONE_PELVIS, BONE_HEAD, BONE_HAND_L, BONE_HAND_R,
+                           BONE_ANKLE_L, BONE_ANKLE_R}) {
+    const int slot = modelOrder[anchor];
+    if (slot < 0 || static_cast<size_t>(slot) >= rig.size() ||
+        !measured[static_cast<size_t>(slot)]) return false;
+  }
+  int checked = 0, matched = 0;
+  for (const auto &limb : kLimbs) {
+    for (size_t i = 0; i + 1 < limb.joints.size(); ++i) {
+      const int parent = limb.joints[i];
+      const int child = limb.joints[i + 1];
+      const int slot = modelOrder[parent];
+      if (slot < 0 || static_cast<size_t>(slot) >= rig.size() || !measured[static_cast<size_t>(slot)] ||
+          !std::isfinite(pose.samples[child].x)) continue;
+      const auto expected = skin[static_cast<size_t>(slot)].TransformPoint(bind[child]) -
+                            pose.samples[parent];
+      const auto actual = pose.samples[child] - pose.samples[parent];
+      ++checked;
+      if (Dot(expected, Unit(actual)) >= 0.8f * std::sqrt(Dot(expected, expected))) ++matched;
+    }
+  }
+  if (checked < 4 || matched * 4 < checked * 3) return false;
+
+  // Optional high-LOD joints can be absent or stale. Inherit the closest
+  // tracked parent so default finger or gear offsets remain attached.
+  for (size_t i = 0; i < rig.size(); ++i) {
+    const auto &joint = rig[i];
+    if (!measured[i] || joint.bodyAnchor >= 0 || joint.parent < 0) continue;
+    size_t parent = static_cast<size_t>(joint.parent);
+    if (!measured[parent]) continue;
+    const auto predicted = skin[parent].TransformPoint(joint.bindOrigin);
+    const auto offset = skin[i].TransformPoint(joint.bindOrigin) - predicted;
+    const auto rest = joint.bindOrigin - rig[parent].bindOrigin;
+    const float tolerance = 1.8f + 0.45f * std::sqrt(Dot(rest, rest));
+    if (Dot(offset, offset) > tolerance * tolerance) measured[i] = false;
+  }
+  const auto pelvis = skin[static_cast<size_t>(modelOrder[BONE_PELVIS])];
+  for (size_t i = 0; i < rig.size(); ++i) {
+    if (measured[i]) continue;
+    int ancestor = rig[i].parent;
+    while (ancestor >= 0 && !measured[static_cast<size_t>(ancestor)]) {
+      ancestor = rig[static_cast<size_t>(ancestor)].parent;
+    }
+    skin[i] = ancestor >= 0 ? skin[static_cast<size_t>(ancestor)] : pelvis;
+  }
+  return true;
+}
+
 std::optional<SkinMatrices>
 BuildSkinMatrices(const BindPositions &bind,
                   std::span<const SDK::Vector3> observed,
                   const SDK::Vector3 &playerOrigin,
                   const ModelBoneOrder *modelOrder) {
-  // Compare complete layouts. Mixing slots individually can put weapon
-  // or face samples onto the legs when the order differs across rigs.
-  auto selected = EvaluatePose(bind, observed, playerOrigin, nullptr);
-  if (modelOrder) {
-    const auto authored = EvaluatePose(bind, observed, playerOrigin, modelOrder);
-    if (authored.score >= selected.score) selected = authored;
-    const auto worldModel = EvaluatePose(bind, observed, playerOrigin, &kWorldModelOrder);
-    if (worldModel.score >= selected.score) selected = worldModel;
-  }
+  // Compare whole layouts so a weapon attachment can't become a knee or ankle.
+  const auto selected = SelectPose(bind, observed, playerOrigin, modelOrder);
   const auto &samples = selected.samples;
   const auto &torso = selected.torso;
 

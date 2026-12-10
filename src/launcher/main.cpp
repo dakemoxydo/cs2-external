@@ -1,5 +1,5 @@
 #include "chrome.h"
-#include "glass.h"
+#include "ui/glass.h"
 #include "session.h"
 #include <backends/imgui_impl_dx11.h>
 #include <backends/imgui_impl_win32.h>
@@ -19,20 +19,15 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 using Clock = std::chrono::steady_clock;
-using Launcher::GlassBackground;
-using Launcher::Palette;
-using Launcher::Theme;
-using Launcher::ThemeTransition;
-using Launcher::ThemeWeights;
+using Genesis::Alpha;
+using Genesis::AppearancePreferences;
+using Genesis::GlassBackground;
+using Genesis::Ink;
+using Genesis::Palette;
+using Genesis::ThemeTransition;
+using Genesis::ThemeWeights;
 
-ImVec4 Alpha(ImVec4 color, float alpha) {
-    color.w = alpha;
-    return color;
-}
-
-ImU32 Ink(ImVec4 color, float alpha = 1.0f) {
-    return ImGui::GetColorU32(Alpha(color, alpha));
-}
+ImFont *s_bodyFont = nullptr;
 
 struct Graphics {
     ComPtr<ID3D11Device> device;
@@ -148,33 +143,17 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
     return DefWindowProcW(hwnd, message, wparam, lparam);
 }
 
-std::filesystem::path ExecutableDirectory() {
-    std::wstring path(32768, L'\0');
-    const DWORD size = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
-    if (size == 0 || size >= path.size()) {
-        return {};
-    }
-    path.resize(size);
-    return std::filesystem::path(path).parent_path();
-}
-
 void LoadFonts(const std::filesystem::path &directory) {
     auto &io = ImGui::GetIO();
-    const auto custom = directory / "fonts" / "CyGroteskGrand-Dark.otf";
-    std::error_code fileError;
-    if (std::filesystem::is_regular_file(custom, fileError)) {
-        const auto utf8 = custom.u8string();
-        io.FontDefault = io.Fonts->AddFontFromFileTTF(
-            reinterpret_cast<const char *>(utf8.c_str()), 14.0f);
+    wchar_t windowsDir[MAX_PATH]{};
+    const UINT length = GetWindowsDirectoryW(windowsDir, MAX_PATH);
+    if (length && length < MAX_PATH) {
+        const auto fontDir = std::filesystem::path(windowsDir) / L"Fonts";
+        s_bodyFont = Genesis::LoadFont(fontDir / L"SegUIVar.ttf", 15.0f);
+        if (!s_bodyFont) s_bodyFont = Genesis::LoadFont(fontDir / L"segoeui.ttf", 15.0f);
     }
-    if (io.FontDefault) return;
-
-    char windowsDir[MAX_PATH]{};
-    GetWindowsDirectoryA(windowsDir, MAX_PATH);
-    const auto fallback = std::string(windowsDir) + "\\Fonts\\segoeui.ttf";
-    if (GetFileAttributesA(fallback.c_str()) != INVALID_FILE_ATTRIBUTES) {
-        io.FontDefault = io.Fonts->AddFontFromFileTTF(fallback.c_str(), 16.0f);
-    }
+    io.FontDefault = Genesis::LoadLauncherFont(directory);
+    if (!io.FontDefault) io.FontDefault = s_bodyFont;
 }
 
 void Style(float scale) {
@@ -297,12 +276,11 @@ struct Panel {
     float CenterX() const { return (min.x + max.x) * 0.5f; }
 };
 
+enum class Page { Overlay, Debug };
+
 void DrawGlass(Panel panel, const Palette &palette, float scale) {
-    auto &draw = *ImGui::GetWindowDrawList();
-    const float radius = 22.0f * scale;
-    const auto [min, max] = panel;
-    draw.AddRectFilled(min, max, Ink(palette.highlight, 0.075f), radius);
-    draw.AddRect(min, max, Ink(palette.highlight, 0.22f), radius, 0, scale);
+    Genesis::DrawGlassPanel(*ImGui::GetWindowDrawList(), panel.min, panel.max, palette,
+                            22.0f * scale);
 }
 
 void CenterText(float x, float y, float size, const char *text) {
@@ -312,35 +290,12 @@ void CenterText(float x, float y, float size, const char *text) {
     ImGui::PopFont();
 }
 
-void DrawDiamond(ImVec2 center, float radius, const Palette &palette) {
-    auto &draw = *ImGui::GetWindowDrawList();
-    for (int ring = 5; ring > 0; --ring) {
-        draw.AddCircleFilled(center, radius * (1.0f + 0.18f * static_cast<float>(ring)),
-                             Ink(palette.accent, 0.032f), 48);
-    }
-    const ImVec2 top{center.x, center.y - radius};
-    const ImVec2 right{center.x + radius * 0.88f, center.y - radius * 0.12f};
-    const ImVec2 bottom{center.x, center.y + radius};
-    const ImVec2 left{center.x - radius * 0.88f, right.y};
-    const ImVec2 facet{center.x, center.y - radius * 0.12f};
-    draw.AddTriangleFilled(top, left, facet, Ink(palette.accent));
-    draw.AddTriangleFilled(top, right, facet, Ink(palette.highlight, 0.92f));
-    draw.AddTriangleFilled(left, bottom, facet, Ink(palette.highlight, 0.49f));
-    draw.AddTriangleFilled(right, bottom, facet, Ink(palette.accent, 0.70f));
-    draw.AddQuad(top, right, bottom, left, Ink(palette.highlight, 0.80f), 1.0f);
-    draw.AddLine(left, right, Ink(palette.highlight, 0.60f), 1.0f);
-    draw.AddLine(top, bottom, Ink(palette.highlight, 0.58f), 1.0f);
-}
-
-void DrawThemeButton(Panel side, ThemeTransition &theme, const Palette &palette, float scale) {
+void DrawThemeButton(Panel side, AppearancePreferences &appearance, const Palette &palette, float scale) {
     ImGui::SetCursorPos({side.min.x + 12 * scale, side.max.y - 58 * scale});
     if (GlassButton("Тема", {side.Width() - 24 * scale, 44 * scale}, false, scale, palette)) {
-        constexpr auto count = Launcher::kThemes.size();
-        const auto next = (static_cast<size_t>(theme.Selected()) + 1) % count;
-        BOOL animations = TRUE;
-        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animations, 0);
-        theme.Select(Launcher::kThemes[next], Clock::now(), animations != FALSE);
+        appearance.Select(Genesis::NextLauncherTheme(appearance.Selected()));
     }
+    if (appearance.SaveFailed()) ImGui::SetItemTooltip("Не удалось сохранить тему. Нажмите ещё раз.");
 }
 
 void Hotkey(float x, float y, const char *key, const char *action,
@@ -356,41 +311,70 @@ void Hotkey(float x, float y, const char *key, const char *action,
     Title(12.0f, action);
 }
 
+ImU32 StatusColor(Launcher::StatusTone tone, const Palette &palette) {
+    using Launcher::StatusTone;
+    switch (tone) {
+    case StatusTone::Ready: return IM_COL32(133, 230, 185, 255);
+    case StatusTone::Pending: return IM_COL32(245, 193, 109, 255);
+    case StatusTone::Error: return IM_COL32(255, 143, 166, 255);
+    default: return Ink(palette.highlight, 0.79f);
+    }
+}
+
+void DrawStatusCard(const Launcher::Session &session, Panel card, Page &page,
+                    float scale, const Palette &palette) {
+    const bool hasDetail = !session.StatusDetail().empty();
+    const bool error = session.Tone() == Launcher::StatusTone::Error;
+    auto &draw = *ImGui::GetWindowDrawList();
+    draw.AddRectFilled(card.min, card.max, Ink(palette.shade, 0.42f), 18 * scale);
+    draw.AddRect(card.min, card.max, Ink(palette.highlight, 0.32f), 18 * scale);
+
+    const float textX = card.min.x + 34 * scale;
+    const float titleY = card.min.y + (hasDetail ? 15.0f : 30.0f) * scale;
+    const float debugWidth = 79 * scale;
+    const float debugX = card.max.x - debugWidth - 12 * scale;
+    draw.AddCircleFilled({card.min.x + 20 * scale, titleY + 7 * scale}, 4 * scale,
+                         StatusColor(session.Tone(), palette));
+    ImGui::SetCursorPos({textX, titleY});
+    ImGui::PushTextWrapPos(error ? debugX - 10 * scale : card.max.x - 12 * scale);
+    Title(13.0f, session.Status().c_str());
+    ImGui::PopTextWrapPos();
+
+    if (hasDetail) {
+        ImGui::SetCursorPos({textX, card.min.y + 38 * scale});
+        ImGui::PushFont(s_bodyFont, 14.0f);
+        ImGui::PushStyleColor(ImGuiCol_Text, palette.highlight);
+        ImGui::PushTextWrapPos(card.max.x - 12 * scale);
+        ImGui::TextUnformatted(session.StatusDetail().c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
+        ImGui::PopFont();
+    }
+    if (error) {
+        ImGui::SetCursorPos({debugX, card.min.y + 9 * scale});
+        if (GlassButton("Debug##OpenLog", {debugWidth, 31 * scale}, false, scale, palette)) {
+            page = Page::Debug;
+        }
+    }
+}
+
 void DrawOverlayPage(Launcher::Session &session, const std::filesystem::path &program,
-                     Panel panel, bool compact, bool closing,
+                     Panel panel, bool compact, bool closing, Page &page,
                      float scale, const Palette &palette) {
     const float center = panel.CenterX();
     const float top = panel.min.y + (panel.Height() - (compact ? 340 : 291) * scale) * 0.5f;
-    DrawDiamond({center, top + 44 * scale}, 30 * scale, palette);
+    Genesis::DrawDiamond(*ImGui::GetWindowDrawList(), {center, top + 44 * scale},
+                         30 * scale, palette, true);
     CenterText(center, top + 92 * scale, 32.0f, "ОВЕРЛЕЙ CS2");
 
-    const float statusWidth = std::min(panel.Width() - 36 * scale, 310 * scale);
+    const float statusWidth = std::min(panel.Width() - 36 * scale, 354 * scale);
     const float statusX = center - statusWidth * 0.5f;
-    const float statusY = top + 150 * scale;
-    const auto status = session.Stopping() ? IM_COL32(245, 193, 109, 255)
-                       : session.Running() ? IM_COL32(133, 230, 185, 255)
-                                           : Ink(palette.highlight, 0.79f);
-    auto &draw = *ImGui::GetWindowDrawList();
-    draw.AddRectFilled({statusX, statusY}, {statusX + statusWidth, statusY + 56 * scale},
-                       Ink(palette.shade, 0.42f), 18 * scale);
-    draw.AddRect({statusX, statusY}, {statusX + statusWidth, statusY + 56 * scale},
-                 Ink(palette.highlight, 0.32f), 18 * scale);
-    const auto *label = session.Status().c_str();
-    const float wrapWidth = statusWidth - 43 * scale;
-    ImGui::PushFont(nullptr, 13.0f);
-    const auto labelSize = ImGui::CalcTextSize(label, nullptr, false, wrapWidth);
-    const float textX = center - (labelSize.x + 17 * scale) * 0.5f + 17 * scale;
-    const float textY = statusY + std::max(5 * scale, (56 * scale - labelSize.y) * 0.5f);
-    draw.AddCircleFilled({textX - 12 * scale, textY + ImGui::GetFontSize() * 0.5f},
-                         4.0f * scale, status);
-    ImGui::SetCursorPos({textX, textY});
-    ImGui::PushTextWrapPos(textX + wrapWidth);
-    ImGui::TextUnformatted(label);
-    ImGui::PopTextWrapPos();
-    ImGui::PopFont();
+    const float statusY = top + 142 * scale;
+    DrawStatusCard(session, {{statusX, statusY}, {statusX + statusWidth, statusY + 78 * scale}},
+                   page, scale, palette);
 
     const float button = (statusWidth - 10 * scale) * 0.5f;
-    ImGui::SetCursorPos({statusX, top + 226 * scale});
+    ImGui::SetCursorPos({statusX, top + 234 * scale});
     ImGui::BeginDisabled(session.Running() || closing);
     if (GlassButton("Запустить", {button, 49 * scale}, true, scale, palette)) session.Start(program);
     ImGui::EndDisabled();
@@ -414,9 +398,20 @@ void DrawDebugPage(const Launcher::Session &session, Panel panel,
     Title(23.0f, "ЖУРНАЛ СЕАНСА");
     ImGui::SetCursorPos({x, panel.min.y + 66 * scale});
     ImGui::PushTextWrapPos(panel.max.x - 19 * scale);
+    ImGui::PushStyleColor(ImGuiCol_Text, StatusColor(session.Tone(), palette));
     Title(13.0f, session.Status().c_str());
+    ImGui::PopStyleColor();
+    if (!session.StatusDetail().empty()) {
+        ImGui::SetCursorPosX(x);
+        ImGui::PushFont(s_bodyFont, 14.0f);
+        ImGui::TextUnformatted(session.StatusDetail().c_str());
+        ImGui::PopFont();
+    }
     ImGui::PopTextWrapPos();
-    if (session.Running()) ImGui::TextDisabled("PID %lu", session.Pid());
+    if (session.Running()) {
+        ImGui::SetCursorPosX(x);
+        ImGui::TextDisabled("PID %lu", session.Pid());
+    }
     const float toolbar = std::max(panel.min.y + 119 * scale, ImGui::GetCursorPosY() + 8 * scale);
     ImGui::SetCursorPos({x, toolbar + 6 * scale});
     ImGui::TextDisabled("Вывод приложения");
@@ -449,8 +444,9 @@ void DrawDebugPage(const Launcher::Session &session, Panel panel,
 }
 
 void DrawUi(Launcher::Session &session, const std::filesystem::path &program,
-            bool &debug, bool closing,
-            float scale, const GlassBackground &background, ThemeTransition &theme,
+            Page &page, bool closing,
+            float scale, const GlassBackground &background, const ThemeTransition &theme,
+            AppearancePreferences &appearance,
             HWND window = nullptr) {
     const auto weights = theme.Sample(Clock::now());
     const auto palette = ThemeTransition::Colors(weights);
@@ -471,11 +467,13 @@ void DrawUi(Launcher::Session &session, const std::filesystem::path &program,
     auto &draw = *ImGui::GetWindowDrawList();
     draw.AddRectFilledMultiColor({0, 0}, size, Ink(palette.shade), Ink(palette.accent),
                                  Ink(palette.shade), IM_COL32(8, 10, 18, 255));
-    background.Draw(draw, size, {0, 0}, size, weights);
+    background.Draw(draw, {0, 0}, size, weights);
     draw.AddRectFilledMultiColor({0, 0}, size, Ink(palette.shade, 0.39f),
         Ink(palette.shade, 0.18f), Ink(palette.shade, 0.35f), Ink(palette.shade, 0.20f));
     const ImVec2 chromeEnd{size.x, Launcher::Chrome::kHeight * scale};
-    background.Draw(draw, size, {0, 0}, chromeEnd, weights, true);
+    draw.PushClipRect({0, 0}, chromeEnd, true);
+    background.Draw(draw, {0, 0}, size, weights, 0, true);
+    draw.PopClipRect();
     draw.AddRectFilled({0, 0}, chromeEnd, Ink(palette.shade, 0.53f));
     DrawChrome(window, size, scale, palette);
 
@@ -504,14 +502,21 @@ void DrawUi(Launcher::Session &session, const std::filesystem::path &program,
     const float navX = side.min.x + 12 * scale;
     const float navWidth = side.Width() - 24 * scale;
     ImGui::SetCursorPos({navX, side.min.y + 76 * scale});
-    if (GlassButton("Оверлей", {navWidth, 40 * scale}, !debug, scale, palette)) debug = false;
+    if (GlassButton("Оверлей", {navWidth, 40 * scale}, page == Page::Overlay, scale, palette)) {
+        page = Page::Overlay;
+    }
     ImGui::SetCursorPos({navX, side.min.y + 124 * scale});
-    if (GlassButton("Debug", {navWidth, 40 * scale}, debug, scale, palette)) debug = true;
-    DrawThemeButton(side, theme, palette, scale);
-    if (debug) {
+    if (GlassButton("Debug", {navWidth, 40 * scale}, page == Page::Debug, scale, palette)) {
+        page = Page::Debug;
+    }
+    DrawThemeButton(side, appearance, palette, scale);
+    switch (page) {
+    case Page::Overlay:
+        DrawOverlayPage(session, program, work, compact, closing, page, scale, palette);
+        break;
+    case Page::Debug:
         DrawDebugPage(session, work, scale, palette);
-    } else {
-        DrawOverlayPage(session, program, work, compact, closing, scale, palette);
+        break;
     }
     ImGui::End();
 }
@@ -519,7 +524,7 @@ void DrawUi(Launcher::Session &session, const std::filesystem::path &program,
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
-    const auto directory = ExecutableDirectory();
+    const auto directory = Genesis::ExecutableDirectory();
     if (directory.empty()) {
         MessageBoxW(nullptr, L"Не удалось определить папку приложения.", L"Genesis", MB_ICONERROR);
         return 1;
@@ -568,8 +573,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     GlassBackground background;
     background.Load(*graphics.device.Get(), directory / "assets" / "launcher" / "bluebackground.jpg");
     ThemeTransition theme;
+    auto &appearance = Genesis::SharedAppearance();
+    theme.Select(appearance.Selected(), Clock::now(), false);
     Launcher::Session session;
-    bool debug = false;
+    Page page = Page::Overlay;
     bool redraw = true;
     float appliedScale = 0.0f;
     int result = 0;
@@ -592,6 +599,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
             session.Stop();
         }
         const auto now = Clock::now();
+        appearance.Poll(now);
+        if (theme.Selected() != appearance.Selected()) {
+            theme.Select(appearance.Selected(), now, Genesis::AnimationsEnabled());
+            redraw = true;
+        }
         redraw |= theme.Animating(now);
         if (redraw && !state.minimized) {
             if (state.resized && !graphics.Resize()) {
@@ -604,20 +616,21 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
                 appliedScale = state.scale;
             }
             const auto previousStatus = session.Status();
-            const bool previousDebug = debug;
-            const auto previousTheme = theme.Selected();
+            const auto previousDetail = session.StatusDetail();
+            const Page previousPage = page;
             ImGui_ImplDX11_NewFrame();
             ImGui_ImplWin32_NewFrame();
             ImGui::NewFrame();
-            DrawUi(session, program, debug, state.closeRequested, state.scale,
-                   background, theme, window);
+            DrawUi(session, program, page, state.closeRequested, state.scale,
+                   background, theme, appearance, window);
             ImGui::Render();
             if (FAILED(graphics.Render())) {
                 result = 1;
                 break;
             }
-            redraw = state.resized || debug != previousDebug || session.Status() != previousStatus ||
-                     theme.Selected() != previousTheme || theme.Animating(now);
+            redraw = state.resized || page != previousPage || session.Status() != previousStatus ||
+                     session.StatusDetail() != previousDetail || theme.Selected() != appearance.Selected() ||
+                     theme.Animating(now);
             if (redraw) continue;
         }
         MsgWaitForMultipleObjectsEx(0, nullptr, 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE);

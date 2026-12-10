@@ -1,5 +1,6 @@
 #pragma once
 #include "structs.h"
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -26,21 +27,9 @@ enum BoneIndex : int {
   BONE_COUNT = 30,
 };
 
-// 16 bone connections to draw skeleton lines (including head)
-inline constexpr int s_boneConnections[16][2] = {
-    {BONE_HEAD, BONE_NECK}, // head
-    {BONE_NECK, BONE_SPINE_1},      {BONE_SPINE_1, BONE_SPINE_2},
-    {BONE_SPINE_2, BONE_PELVIS},    {BONE_NECK, BONE_ARM_UP_L},
-    {BONE_ARM_UP_L, BONE_ARM_LO_L}, {BONE_ARM_LO_L, BONE_HAND_L},
-    {BONE_NECK, BONE_ARM_UP_R},     {BONE_ARM_UP_R, BONE_ARM_LO_R},
-    {BONE_ARM_LO_R, BONE_HAND_R},   {BONE_PELVIS, BONE_LEG_UP_L},
-    {BONE_LEG_UP_L, BONE_LEG_LO_L}, {BONE_LEG_LO_L, BONE_ANKLE_L},
-    {BONE_PELVIS, BONE_LEG_UP_R},   {BONE_LEG_UP_R, BONE_LEG_LO_R},
-    {BONE_LEG_LO_R, BONE_ANKLE_R},
-};
-
 namespace SDK {
-// Source 2 bone array entry. GameSnapshot publishes the world positions.
+// Source 2 cached world bone transform, as published in the frame snapshot.
+inline constexpr std::size_t kWorldModelPoseSize = 75;
 struct BoneTransform {
   Vector3 position{};
   float scale = 1.0f;
@@ -70,6 +59,7 @@ struct Entity {
   uint32_t pawnHandle = 0; // Cached pawn handle for triggerbot/feature lookups
   // Bone positions (world space), indexed by BoneIndex enum
   std::vector<Vector3> bonePositions; // size 30 when valid
+  std::vector<BoneTransform> boneTransforms; // raw world pose in the same slot order
   // Read-only visibility signal from EntitySpottedState_t::m_bSpottedByMask.
   bool isSpotted = false;
 

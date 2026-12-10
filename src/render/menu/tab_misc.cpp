@@ -43,19 +43,19 @@ void RenderCrosshairCard(Config::GlobalSettings &settings) {
 
     const char *styles[] = {"Dot", "Cross", "Circle", "All"};
     int crosshairStyle = settings.misc.crosshairStyle;
-    if (ImGui::Combo("Style", &crosshairStyle, styles, 4)) {
+    if (UI::Combo("Style", &crosshairStyle, styles, 4)) {
       Commit([&](auto &state) { state.misc.crosshairStyle = crosshairStyle; });
       settings.misc.crosshairStyle = crosshairStyle;
     }
 
     float crosshairSize = settings.misc.crosshairSize;
-    if (ImGui::SliderFloat("Size", &crosshairSize, 2.0f, 25.0f, "%.0f px")) {
+    if (UI::SliderFloat("Size", &crosshairSize, 2.0f, 25.0f, "%.0f px")) {
       Commit([&](auto &state) { state.misc.crosshairSize = crosshairSize; });
       settings.misc.crosshairSize = crosshairSize;
     }
 
     float crosshairThickness = settings.misc.crosshairThickness;
-    if (ImGui::SliderFloat("Thickness", &crosshairThickness, 0.5f, 4.0f,
+    if (UI::SliderFloat("Thickness", &crosshairThickness, 0.5f, 4.0f,
                            "%.1f")) {
       Commit([&](auto &state) {
         state.misc.crosshairThickness = crosshairThickness;
@@ -78,10 +78,7 @@ void RenderCrosshairCard(Config::GlobalSettings &settings) {
 void RenderTabMisc(int subTab) {
   (void)subTab;
   Config::GlobalSettings settings = Config::CopySettings();
-  if (ImGui::BeginChild("CrosshairSettings")) {
-    RenderCrosshairCard(settings);
-  }
-  ImGui::EndChild();
+  RenderCrosshairCard(settings);
 }
 
 } // namespace Render
