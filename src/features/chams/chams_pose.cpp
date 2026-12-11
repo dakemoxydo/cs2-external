@@ -457,6 +457,7 @@ bool BuildAgentSkinMatrices(const BindPositions &bind, const ModelBoneOrder &mod
   std::array<bool, kMaxSkinJoints> measured{};
   for (size_t i = 0; i < rig.size(); ++i) {
     const auto &joint = rig[i];
+    if (joint.bodyAnchor >= BONE_COUNT || joint.parent >= static_cast<int>(rig.size())) return false;
     int slot = joint.bodyAnchor;
     if (pose.order == &kWorldModelOrder) slot = joint.worldIndex;
     else if (pose.order == &modelOrder) slot = static_cast<int>(i);
@@ -464,13 +465,12 @@ bool BuildAgentSkinMatrices(const BindPositions &bind, const ModelBoneOrder &mod
     const auto live = ReadJoint(transforms, slot, origin);
     if (!live) continue;
     skin[i] = live->Multiply(joint.inverseBind);
-    measured[i] = true;
+    measured[i] = skin[i].IsValid();
   }
 
   // Verify that the quaternions describe the same pose as the joint centers.
   // This rejects partial caches and rotations stored in a different space.
-  for (const int anchor : {BONE_PELVIS, BONE_HEAD, BONE_HAND_L, BONE_HAND_R,
-                           BONE_ANKLE_L, BONE_ANKLE_R}) {
+  for (const int anchor : {BONE_PELVIS, BONE_HEAD}) {
     const int slot = modelOrder[anchor];
     if (slot < 0 || static_cast<size_t>(slot) >= rig.size() ||
         !measured[static_cast<size_t>(slot)]) return false;
@@ -483,36 +483,60 @@ bool BuildAgentSkinMatrices(const BindPositions &bind, const ModelBoneOrder &mod
       const int slot = modelOrder[parent];
       if (slot < 0 || static_cast<size_t>(slot) >= rig.size() || !measured[static_cast<size_t>(slot)] ||
           !std::isfinite(pose.samples[child].x)) continue;
-      const auto expected = skin[static_cast<size_t>(slot)].TransformPoint(bind[child]) -
-                            pose.samples[parent];
+      const auto expected = skin[static_cast<size_t>(slot)].Rotate(bind[child] - bind[parent]);
       const auto actual = pose.samples[child] - pose.samples[parent];
       ++checked;
-      if (Dot(expected, Unit(actual)) >= 0.8f * std::sqrt(Dot(expected, expected))) ++matched;
+      if (Dot(expected, Unit(actual)) >= 0.8f * std::sqrt(Dot(expected, expected))) {
+        ++matched;
+      } else {
+        measured[static_cast<size_t>(slot)] = false;
+      }
     }
   }
   if (checked < 4 || matched * 4 < checked * 3) return false;
 
-  // Optional high-LOD joints can be absent or stale. Inherit the closest
-  // tracked parent so default finger or gear offsets remain attached.
-  for (size_t i = 0; i < rig.size(); ++i) {
-    const auto &joint = rig[i];
-    if (!measured[i] || joint.bodyAnchor >= 0 || joint.parent < 0) continue;
-    size_t parent = static_cast<size_t>(joint.parent);
-    if (!measured[parent]) continue;
-    const auto predicted = skin[parent].TransformPoint(joint.bindOrigin);
-    const auto offset = skin[i].TransformPoint(joint.bindOrigin) - predicted;
-    const auto rest = joint.bindOrigin - rig[parent].bindOrigin;
-    const float tolerance = 1.8f + 0.45f * std::sqrt(Dot(rest, rest));
-    if (Dot(offset, offset) > tolerance * tolerance) measured[i] = false;
-  }
+  // Resolve the GLB hierarchy parent-first, even if its skin palette orders a
+  // child before its parent. Validate optional joints against the repaired pose.
   const auto pelvis = skin[static_cast<size_t>(modelOrder[BONE_PELVIS])];
-  for (size_t i = 0; i < rig.size(); ++i) {
-    if (measured[i]) continue;
-    int ancestor = rig[i].parent;
-    while (ancestor >= 0 && !measured[static_cast<size_t>(ancestor)]) {
-      ancestor = rig[static_cast<size_t>(ancestor)].parent;
+  enum class JointState { Unvisited, Resolving, Resolved };
+  std::array<JointState, kMaxSkinJoints> states{};
+  const auto resolve = [&](auto &self, size_t i) -> bool {
+    auto &state = states[i];
+    if (state == JointState::Resolved) return true;
+    if (state == JointState::Resolving) return false;
+    state = JointState::Resolving;
+    const auto &joint = rig[i];
+    const auto parent = static_cast<size_t>(joint.parent);
+    if (joint.parent >= 0 && !self(self, parent)) return false;
+    const auto &inherited = joint.parent >= 0 ? skin[parent] : pelvis;
+
+    if (measured[i] && joint.bodyAnchor < 0 && joint.parent >= 0) {
+      const auto offset = skin[i].TransformPoint(joint.bindOrigin) -
+                          inherited.TransformPoint(joint.bindOrigin);
+      const auto rest = joint.bindOrigin - rig[parent].bindOrigin;
+      const float tolerance = 1.8f + 0.45f * std::sqrt(Dot(rest, rest));
+      measured[i] = Dot(offset, offset) <= tolerance * tolerance;
     }
-    skin[i] = ancestor >= 0 ? skin[static_cast<size_t>(ancestor)] : pelvis;
+
+    if (!measured[i]) {
+      skin[i] = inherited;
+      const int anchor = joint.bodyAnchor;
+      if (anchor >= 0 && std::isfinite(pose.samples[anchor].x)) {
+        const auto bone = std::ranges::find(kBodyBones, anchor, &BodyBone::index);
+        const auto pivot = pose.samples[anchor];
+        if (bone != std::end(kBodyBones) && bone->aimChild >= 0) {
+          const auto rest = bind[bone->aimChild] - joint.bindOrigin;
+          const auto observed = pose.samples[bone->aimChild] - pivot;
+          if (IsPlausibleSegment(rest, observed)) skin[i] = AlignDirection(rest, observed, inherited);
+        }
+        skin[i].SetOrigin(pivot - skin[i].Rotate(joint.bindOrigin));
+      }
+    }
+    state = JointState::Resolved;
+    return skin[i].IsValid();
+  };
+  for (size_t i = 0; i < rig.size(); ++i) {
+    if (!resolve(resolve, i)) return false;
   }
   return true;
 }

@@ -1,5 +1,6 @@
 #pragma once
 #include "../feature_base.h"
+#include "../input_activity.h"
 #include "../../core/sdk/structs.h"
 #include <string>
 
@@ -16,11 +17,16 @@ public:
   static bool IsWeaponSupported(const std::string& weaponName);
 
 private:
+  InputActivity inputActivity_;
   void ResetState();
 
   SDK::Vector2 prevPunch_{};
   float smoothX_ = 0.0f;
   float smoothY_ = 0.0f;
+  float remainderX_ = 0.0f;
+  float remainderY_ = 0.0f;
+  int previousShots_ = 0;
+  std::string previousWeapon_;
 };
 
 } // namespace Features

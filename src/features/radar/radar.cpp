@@ -8,6 +8,7 @@
 #include <cmath>
 #include <imgui.h>
 #include <shared_mutex>
+#include <limits>
 
 namespace Features {
 
@@ -54,6 +55,8 @@ void Radar::Render(const FeatureFrame &frame, Render::DrawList &) {
   }
 
   ImGui::SetNextWindowSize({250, 250}, ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowSizeConstraints({120, 120},
+      {(std::numeric_limits<float>::max)(), (std::numeric_limits<float>::max)()});
 
   float currentAlpha = menuIsOpen
                            ? std::fmaxf(0.2f, s.bgAlpha)
@@ -63,8 +66,8 @@ void Radar::Render(const FeatureFrame &frame, Render::DrawList &) {
 
   if (ImGui::Begin("Radar Overlay", nullptr, flags)) {
     ImDrawList *dl = ImGui::GetWindowDrawList();
-    ImVec2 pos = ImGui::GetWindowPos();
-    ImVec2 size = ImGui::GetWindowSize();
+    ImVec2 pos = ImGui::GetCursorScreenPos();
+    ImVec2 size = ImGui::GetContentRegionAvail();
     ImVec2 center = {pos.x + size.x / 2.0f, pos.y + size.y / 2.0f};
 
     float radius = (std::fminf(size.x, size.y) / 2.0f);
@@ -76,6 +79,7 @@ void Radar::Render(const FeatureFrame &frame, Render::DrawList &) {
       stretchX = (16.0f / 9.0f) / (16.0f / 10.0f);
     else if (s.stretchType == 3)
       stretchX = (16.0f / 9.0f) / (5.0f / 4.0f);
+    radius = (std::max)(1.0f, (std::min)(size.x / stretchX, size.y) * 0.5f - 2.0f);
 
     // Background circle
     if (s.bgAlpha > 0.01f && !menuIsOpen) {
@@ -87,6 +91,13 @@ void Radar::Render(const FeatureFrame &frame, Render::DrawList &) {
       }
       dl->AddConvexPolyFilled(pts, 64,
           IM_COL32(15, 15, 15, (int)(s.bgAlpha * 255)));
+    }
+
+    if (frame.game.localPawn == 0) {
+      ImGui::TextUnformatted("Waiting for player data");
+      ImGui::End();
+      ImGui::PopStyleColor();
+      return;
     }
 
     // Local player
@@ -113,6 +124,7 @@ void Radar::Render(const FeatureFrame &frame, Render::DrawList &) {
 
       float dx = ent.renderPosition.x - localPos.x;
       float dy = ent.renderPosition.y - localPos.y;
+      if (!std::isfinite(dx) || !std::isfinite(dy)) continue;
 
       float final_x = dx * baseScale * windowRatio;
       float final_y = dy * baseScale * windowRatio;
@@ -125,7 +137,7 @@ void Radar::Render(const FeatureFrame &frame, Render::DrawList &) {
       }
 
       float dist = std::sqrtf(final_x * final_x + final_y * final_y);
-      float maxDist = radius - s.pointSize;
+      float maxDist = (std::max)(0.0f, radius - s.pointSize - 1.0f);
 
       bool isClamped = false;
       if (dist > maxDist) {
@@ -150,7 +162,8 @@ void Radar::Render(const FeatureFrame &frame, Render::DrawList &) {
       }
 
       float dotSize = isClamped ? s.pointSize * 0.7f : s.pointSize;
-      int alpha = isClamped ? 180 : 255;
+      int alpha = static_cast<int>((isClamped ? 180.0f : 255.0f) *
+                                  std::clamp(colSrc[3], 0.0f, 1.0f));
       ImU32 finalColor = ImGui::ColorConvertFloat4ToU32(
           ImVec4(colSrc[0], colSrc[1], colSrc[2], colSrc[3]));
       finalColor = (finalColor & 0x00FFFFFF) | (alpha << 24);

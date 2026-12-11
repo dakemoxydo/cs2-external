@@ -43,6 +43,7 @@ int OffsetSet::MissingCount() const {
   CHECK(m_iShotsFired);
   CHECK(m_flRange);
   CHECK(m_pBulletServices);
+  CHECK(m_totalHitsOnServer);
   CHECK(m_nBombSite);
   CHECK(m_bBombTicking);
   CHECK(m_flTimerLength);

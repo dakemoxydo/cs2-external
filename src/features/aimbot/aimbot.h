@@ -1,5 +1,6 @@
 #pragma once
 #include "../feature_base.h"
+#include "../input_activity.h"
 #include <cstdint>
 #include <random>
 
@@ -13,6 +14,7 @@ public:
   void RenderUI() override;
 
 private:
+  InputActivity inputActivity_;
   void ResetState();
   void SendMouse(float dpitch, float dyaw, float sensitivity);
 

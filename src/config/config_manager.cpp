@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <mutex>
 #include <shared_mutex>
 #include <sstream>
@@ -49,12 +50,44 @@ static std::string NormalizeConfigName(std::string name) {
 static bool IsSafeConfigName(const std::string &name) {
   const std::string normalized = NormalizeConfigName(name);
   if (normalized.empty() || normalized == "." || normalized == ".." ||
-      normalized.size() > 63 || normalized.find("..") != std::string::npos) {
+      normalized.size() > 63 || normalized.find("..") != std::string::npos ||
+      std::isspace(static_cast<unsigned char>(normalized.front())) ||
+      std::isspace(static_cast<unsigned char>(normalized.back()))) {
     return false;
   }
   for (const unsigned char ch : normalized) {
     if (!(std::isalnum(ch) || ch == '_' || ch == '-' || ch == ' ')) return false;
   }
+  std::string upper = normalized;
+  std::transform(upper.begin(), upper.end(), upper.begin(), [](unsigned char ch) {
+    return static_cast<char>(std::toupper(ch));
+  });
+  if (upper == "CON" || upper == "PRN" || upper == "AUX" || upper == "NUL" ||
+      (upper.size() == 4 && (upper.starts_with("COM") || upper.starts_with("LPT")) &&
+       upper[3] >= '1' && upper[3] <= '9')) return false;
+  return true;
+}
+
+static bool ReadInteger(const json &value, int &result) {
+  if (!value.is_number_integer()) return false;
+  if (value.is_number_unsigned()) {
+    const auto number = value.get<uint64_t>();
+    if (number > static_cast<uint64_t>((std::numeric_limits<int>::max)())) return false;
+    result = static_cast<int>(number);
+  } else {
+    const auto number = value.get<int64_t>();
+    if (number < (std::numeric_limits<int>::min)() ||
+        number > (std::numeric_limits<int>::max)()) return false;
+    result = static_cast<int>(number);
+  }
+  return true;
+}
+
+static bool ReadFloat(const json &value, float &result) {
+  if (!value.is_number()) return false;
+  const double number = value.get<double>();
+  if (!std::isfinite(number) || std::abs(number) > (std::numeric_limits<float>::max)()) return false;
+  result = static_cast<float>(number);
   return true;
 }
 
@@ -92,7 +125,7 @@ static void ClampSettings(GlobalSettings &settings) {
   settings.radar.mapIndex = std::clamp(settings.radar.mapIndex, 0, 4);
   finite(settings.radar.mapCalibration, 0.0001f, 100.0f);
   finite(settings.radar.bgAlpha, 0.0f, 1.0f);
-  settings.radar.stretchType = std::clamp(settings.radar.stretchType, 0, 2);
+  settings.radar.stretchType = std::clamp(settings.radar.stretchType, 0, 3);
   const auto clampChoice = [](int &value, const auto &choices) {
     value = std::clamp(value, 0, static_cast<int>(std::size(choices)) - 1);
   };
@@ -101,17 +134,37 @@ static void ClampSettings(GlobalSettings &settings) {
   clampChoice(settings.chams.glow, Features::kChamsGlowModes);
   clampChoice(settings.chams.gradientDirection, Features::kChamsGradientDirections);
   clampChoice(settings.chams.deathEffect, Features::kChamsDeathModes);
+  clampChoice(settings.skinPreview.weapon, kSkinWeapons);
+  for (auto &finish : settings.skinPreview.finishes) clampChoice(finish, kSkinFinishes);
+  settings.skins.weapon = std::clamp(settings.skins.weapon, 0, static_cast<int>(Features::kSkinDefinitionIds.size()) - 1);
+  if (std::ranges::find(Features::kKnifeDefinitionIds, settings.skins.knifeDefinition) == Features::kKnifeDefinitionIds.end())
+    settings.skins.knifeDefinition = 515;
+  settings.skins.agentT = std::clamp(settings.skins.agentT, 0, 65535);
+  settings.skins.agentCT = std::clamp(settings.skins.agentCT, 0, 65535);
+  if (std::ranges::find(Features::kGloveDefinitionIds, settings.skins.gloveDefinition) == Features::kGloveDefinitionIds.end())
+    settings.skins.gloveDefinition = 5030;
+  settings.skins.gloves.Normalize();
+  settings.skins.gloves.statTrak = -1;
+  for (auto &weapon : settings.skins.weapons) weapon.Normalize();
   settings.chams.particleCount = std::clamp(settings.chams.particleCount,
       Features::kChamsMinParticles, Features::kChamsMaxParticles);
   settings.esp.boxStyle = static_cast<Features::BoxStyle>(
       std::clamp(static_cast<int>(settings.esp.boxStyle), 0, 2));
   settings.esp.healthBarStyle = static_cast<Features::HealthBarStyle>(
-      std::clamp(static_cast<int>(settings.esp.healthBarStyle), 0, 2));
+      std::clamp(static_cast<int>(settings.esp.healthBarStyle), 0, 1));
   finite(settings.esp.fillBoxAlpha, 0.0f, 1.0f);
   finite(settings.esp.skeletonMaxDistance, 0.0f, 10000.0f);
   finite(settings.esp.bulletTracerThickness, 0.1f, 10.0f);
   finite(settings.esp.bulletTracerLife, 0.05f, 10.0f);
-  finite(settings.esp.bulletTracerImpactRadius, 0.1f, 64.0f);
+  clampChoice(settings.esp.bulletTracerStyle, Features::kBulletTracerStyles);
+  clampChoice(settings.esp.bulletImpactStyle, Features::kBulletImpactStyles);
+  finite(settings.esp.bulletTracerGlow, 0.0f, 2.0f);
+  finite(settings.esp.bulletTracerMotion, 0.2f, 3.0f);
+  finite(settings.esp.bulletTracerMuzzleX, 0.0f, 1.0f);
+  finite(settings.esp.bulletTracerMuzzleY, 0.0f, 1.0f);
+  finite(settings.esp.bulletImpactLife, 0.1f, 3.0f);
+  color(settings.esp.bulletTracerAccentColor);
+  finite(settings.esp.bulletTracerImpactRadius, 0.1f, 128.0f);
   finite(settings.esp.bulletTracerImpactThickness, 0.1f, 16.0f);
   finite(settings.esp.hitmarkerLife, 0.05f, 5.0f);
   settings.soundEsp.segments = std::clamp(settings.soundEsp.segments, 12, 128);
@@ -121,6 +174,14 @@ static void ClampSettings(GlobalSettings &settings) {
   finite(settings.soundEsp.footstepMaxRadius, 1.0f, 4096.0f);
   finite(settings.soundEsp.jumpMaxRadius, 1.0f, 4096.0f);
   finite(settings.soundEsp.landMaxRadius, 1.0f, 4096.0f);
+  finite(settings.grenades.lineWidth, 1.0f, 5.0f);
+  finite(settings.grenades.trailSeconds, 0.5f, 8.0f);
+  finite(settings.grenades.releaseSeconds, 3.0f, 5.0f);
+  finite(settings.grenades.horizon, 1.0f, 8.0f);
+  finite(settings.grenades.gravity, 100.0f, 1000.0f);
+  finite(settings.grenades.throwSpeed, 100.0f, 1000.0f);
+  finite(settings.grenades.elasticity, 0.0f, 0.9f);
+  color(settings.grenades.previewColor); color(settings.grenades.projectileColor); color(settings.grenades.bounceColor);
   finite(settings.chams.alpha, 0.1f, 1.0f);
   finite(settings.chams.wireAmount, 0.0f, 1.0f);
   finite(settings.chams.mapOcclusionBias, 0.0f, 16.0f);
@@ -149,9 +210,9 @@ static void ClampSettings(GlobalSettings &settings) {
 }
 
 static fs::path ConfigDir() {
-  char exePath[MAX_PATH];
-  const DWORD len = GetModuleFileNameA(nullptr, exePath, MAX_PATH);
-  if (len == 0 || len >= MAX_PATH) {
+  wchar_t exePath[32768]{};
+  const DWORD len = GetModuleFileNameW(nullptr, exePath, static_cast<DWORD>(std::size(exePath)));
+  if (len == 0 || len >= std::size(exePath)) {
     // Failed or truncated path: use the working directory instead of
     // writing configs to an arbitrary filesystem root.
     std::error_code ec;
@@ -210,8 +271,8 @@ static bool WriteTextAtomically(const fs::path &destination,
 
 // ─── Reflection Registry ─────────────────────────────────────────────────────
 struct ConfigEntry {
-  const char *key;
-  enum { BOOL, INT, FLOAT, COLOR } type;
+  std::string key;
+  enum { BOOL, INT, FLOAT, COLOR, BOX_STYLE, HEALTH_STYLE } type;
   void *ptr;
 };
 
@@ -227,16 +288,18 @@ static std::vector<ConfigEntry> BuildRegistry(GlobalSettings &settings) {
   auto &D = settings.debug;
   auto &RCS = settings.rcs;
   auto &SE = settings.soundEsp;
+  auto &S = settings.skinPreview;
+  auto &SC = settings.skins;
 
-  return {
+  std::vector<ConfigEntry> entries{
       // ESP
       {"esp_enabled", ConfigEntry::BOOL, &E.enabled},
       {"esp_showBox", ConfigEntry::BOOL, &E.showBox},
-      {"esp_boxStyle", ConfigEntry::INT, &E.boxStyle},
+      {"esp_boxStyle", ConfigEntry::BOX_STYLE, &E.boxStyle},
       {"esp_fillBoxAlpha", ConfigEntry::FLOAT, &E.fillBoxAlpha},
       {"esp_showName", ConfigEntry::BOOL, &E.showName},
       {"esp_showHealth", ConfigEntry::BOOL, &E.showHealth},
-      {"esp_healthBarStyle", ConfigEntry::INT, &E.healthBarStyle},
+      {"esp_healthBarStyle", ConfigEntry::HEALTH_STYLE, &E.healthBarStyle},
       {"esp_showHealthText", ConfigEntry::BOOL, &E.showHealthText},
       {"esp_showWeapon", ConfigEntry::BOOL, &E.showWeapon},
       {"esp_showDistance", ConfigEntry::BOOL, &E.showDistance},
@@ -256,6 +319,16 @@ static std::vector<ConfigEntry> BuildRegistry(GlobalSettings &settings) {
       {"esp_showSnapLines", ConfigEntry::BOOL, &E.showSnapLines},
       {"esp_snapLineColor", ConfigEntry::COLOR, E.snapLineColor},
       {"esp_showBulletTracers", ConfigEntry::BOOL, &E.showBulletTracers},
+      {"esp_bulletTracerStyle", ConfigEntry::INT, &E.bulletTracerStyle},
+      {"esp_bulletImpactStyle", ConfigEntry::INT, &E.bulletImpactStyle},
+      {"esp_bulletTracerMapCollision", ConfigEntry::BOOL, &E.bulletTracerMapCollision},
+      {"esp_bulletTracerMuzzleOrigin", ConfigEntry::BOOL, &E.bulletTracerMuzzleOrigin},
+      {"esp_bulletTracerMuzzleX", ConfigEntry::FLOAT, &E.bulletTracerMuzzleX},
+      {"esp_bulletTracerMuzzleY", ConfigEntry::FLOAT, &E.bulletTracerMuzzleY},
+      {"esp_bulletTracerGlow", ConfigEntry::FLOAT, &E.bulletTracerGlow},
+      {"esp_bulletTracerMotion", ConfigEntry::FLOAT, &E.bulletTracerMotion},
+      {"esp_bulletImpactLife", ConfigEntry::FLOAT, &E.bulletImpactLife},
+      {"esp_bulletTracerAccentColor", ConfigEntry::COLOR, E.bulletTracerAccentColor},
       {"esp_bulletTracerColor", ConfigEntry::COLOR, E.bulletTracerColor},
       {"esp_bulletTracerThickness", ConfigEntry::FLOAT, &E.bulletTracerThickness},
       {"esp_bulletTracerLife", ConfigEntry::FLOAT, &E.bulletTracerLife},
@@ -315,6 +388,24 @@ static std::vector<ConfigEntry> BuildRegistry(GlobalSettings &settings) {
       {"misc_color", ConfigEntry::COLOR, M.crosshairColor},
       {"misc_gap", ConfigEntry::BOOL, &M.crosshairGap},
       {"misc_menuTheme", ConfigEntry::INT, &M.menuTheme},
+      // Grenades
+      {"grenades_enabled", ConfigEntry::BOOL, &settings.grenades.enabled},
+      {"grenades_preview", ConfigEntry::BOOL, &settings.grenades.preview},
+      {"grenades_projectiles", ConfigEntry::BOOL, &settings.grenades.projectiles},
+      {"grenades_trails", ConfigEntry::BOOL, &settings.grenades.trails},
+      {"grenades_futurePaths", ConfigEntry::BOOL, &settings.grenades.futurePaths},
+      {"grenades_bounceMarkers", ConfigEntry::BOOL, &settings.grenades.bounceMarkers},
+      {"grenades_labels", ConfigEntry::BOOL, &settings.grenades.labels},
+      {"grenades_lineWidth", ConfigEntry::FLOAT, &settings.grenades.lineWidth},
+      {"grenades_trailSeconds", ConfigEntry::FLOAT, &settings.grenades.trailSeconds},
+      {"grenades_releaseSeconds", ConfigEntry::FLOAT, &settings.grenades.releaseSeconds},
+      {"grenades_horizon", ConfigEntry::FLOAT, &settings.grenades.horizon},
+      {"grenades_gravity", ConfigEntry::FLOAT, &settings.grenades.gravity},
+      {"grenades_throwSpeed", ConfigEntry::FLOAT, &settings.grenades.throwSpeed},
+      {"grenades_elasticity", ConfigEntry::FLOAT, &settings.grenades.elasticity},
+      {"grenades_previewColor", ConfigEntry::COLOR, settings.grenades.previewColor},
+      {"grenades_projectileColor", ConfigEntry::COLOR, settings.grenades.projectileColor},
+      {"grenades_bounceColor", ConfigEntry::COLOR, settings.grenades.bounceColor},
       // Bomb
       {"bomb_enabled", ConfigEntry::BOOL, &B.enabled},
       // Chams
@@ -351,6 +442,37 @@ static std::vector<ConfigEntry> BuildRegistry(GlobalSettings &settings) {
       {"chams_wireColor", ConfigEntry::COLOR, C.wireColor},
       {"chams_gradientColor", ConfigEntry::COLOR, C.gradientColor},
       {"chams_outlineColor", ConfigEntry::COLOR, C.outlineColor},
+      {"skins_weapon", ConfigEntry::INT, &S.weapon},
+      {"skins_ak47", ConfigEntry::INT, &S.finishes[0]},
+      {"skins_m4a1s", ConfigEntry::INT, &S.finishes[1]},
+      {"skins_glock", ConfigEntry::INT, &S.finishes[2]},
+      {"skinchanger_enabled", ConfigEntry::BOOL, &SC.enabled},
+      {"skinchanger_butterfly", ConfigEntry::BOOL, &SC.butterflyEnabled},
+      {"skinchanger_knife_definition", ConfigEntry::INT, &SC.knifeDefinition},
+      {"skinchanger_agents_enabled", ConfigEntry::BOOL, &SC.agentsEnabled},
+      {"skinchanger_agent_t", ConfigEntry::INT, &SC.agentT},
+      {"skinchanger_agent_ct", ConfigEntry::INT, &SC.agentCT},
+      {"skinchanger_gloves_enabled", ConfigEntry::BOOL, &SC.gloves.enabled},
+      {"skinchanger_glove_definition", ConfigEntry::INT, &SC.gloveDefinition},
+      {"skinchanger_glove_paint", ConfigEntry::INT, &SC.gloves.paintKit},
+      {"skinchanger_glove_seed", ConfigEntry::INT, &SC.gloves.seed},
+      {"skinchanger_glove_wear", ConfigEntry::FLOAT, &SC.gloves.wear},
+      {"skinchanger_weapon", ConfigEntry::INT, &SC.weapon},
+      {"skinchanger_ak47_enabled", ConfigEntry::BOOL, &SC.weapons[0].enabled},
+      {"skinchanger_ak47_paint", ConfigEntry::INT, &SC.weapons[0].paintKit},
+      {"skinchanger_ak47_seed", ConfigEntry::INT, &SC.weapons[0].seed},
+      {"skinchanger_ak47_wear", ConfigEntry::FLOAT, &SC.weapons[0].wear},
+      {"skinchanger_ak47_stattrak", ConfigEntry::INT, &SC.weapons[0].statTrak},
+      {"skinchanger_m4a1s_enabled", ConfigEntry::BOOL, &SC.weapons[1].enabled},
+      {"skinchanger_m4a1s_paint", ConfigEntry::INT, &SC.weapons[1].paintKit},
+      {"skinchanger_m4a1s_seed", ConfigEntry::INT, &SC.weapons[1].seed},
+      {"skinchanger_m4a1s_wear", ConfigEntry::FLOAT, &SC.weapons[1].wear},
+      {"skinchanger_m4a1s_stattrak", ConfigEntry::INT, &SC.weapons[1].statTrak},
+      {"skinchanger_glock_enabled", ConfigEntry::BOOL, &SC.weapons[2].enabled},
+      {"skinchanger_glock_paint", ConfigEntry::INT, &SC.weapons[2].paintKit},
+      {"skinchanger_glock_seed", ConfigEntry::INT, &SC.weapons[2].seed},
+      {"skinchanger_glock_wear", ConfigEntry::FLOAT, &SC.weapons[2].wear},
+      {"skinchanger_glock_stattrak", ConfigEntry::INT, &SC.weapons[2].statTrak},
       // Performance
       {"perf_vsyncEnabled", ConfigEntry::BOOL, &P.vsyncEnabled},
       {"perf_fpsLimit", ConfigEntry::INT, &P.fpsLimit},
@@ -372,6 +494,16 @@ static std::vector<ConfigEntry> BuildRegistry(GlobalSettings &settings) {
       {"soundEsp_thickness", ConfigEntry::FLOAT, &SE.thickness},
       {"soundEsp_segments", ConfigEntry::INT, &SE.segments},
   };
+  for (size_t i = 3; i < SC.weapons.size(); ++i) {
+    auto &weapon = SC.weapons[i];
+    const std::string prefix = "skinchanger_item_" + std::to_string(Features::kSkinDefinitionIds[i]);
+    entries.push_back({prefix + "_enabled", ConfigEntry::BOOL, &weapon.enabled});
+    entries.push_back({prefix + "_paint", ConfigEntry::INT, &weapon.paintKit});
+    entries.push_back({prefix + "_seed", ConfigEntry::INT, &weapon.seed});
+    entries.push_back({prefix + "_wear", ConfigEntry::FLOAT, &weapon.wear});
+    entries.push_back({prefix + "_stattrak", ConfigEntry::INT, &weapon.statTrak});
+  }
+  return entries;
 }
 
 // ─── Save ────────────────────────────────────────────────────────────────────
@@ -390,6 +522,7 @@ bool ConfigManager::Save(const std::string &name) {
   
   json j;
   j["schema_version"] = kConfigSchemaVersion;
+  j["skinchanger_favorites"] = snapshot.skins.favorites;
   
   // Основные настройки через registry
   auto reg = BuildRegistry(snapshot);
@@ -398,6 +531,10 @@ bool ConfigManager::Save(const std::string &name) {
       j[e.key] = *reinterpret_cast<bool *>(e.ptr);
     else if (e.type == ConfigEntry::INT)
       j[e.key] = *reinterpret_cast<int *>(e.ptr);
+    else if (e.type == ConfigEntry::BOX_STYLE)
+      j[e.key] = static_cast<int>(*static_cast<Features::BoxStyle *>(e.ptr));
+    else if (e.type == ConfigEntry::HEALTH_STYLE)
+      j[e.key] = static_cast<int>(*static_cast<Features::HealthBarStyle *>(e.ptr));
     else if (e.type == ConfigEntry::FLOAT)
       j[e.key] = *reinterpret_cast<float *>(e.ptr);
     else if (e.type == ConfigEntry::COLOR) {
@@ -417,36 +554,53 @@ bool ConfigManager::Save(const std::string &name) {
 // ─── Load ────────────────────────────────────────────────────────────────────
 bool ConfigManager::Load(const std::string &name) {
   const std::string normalizedName = NormalizeConfigName(name);
-  // Validate the normalized output unconditionally; "default" is the only
-  // reserved profile allowed to bypass IsSafeConfigName (missing file falls
-  // back to defaults).
-  if (!IsSafeConfigName(normalizedName) && normalizedName != "default") {
+  // Validate the supplied spelling once; repeated normalization would admit
+  // names such as profile.json.json that Save does not accept.
+  if (!IsSafeConfigName(name)) {
     LastError = "Invalid profile name";
     return false;
   }
   std::ifstream f(ConfigPath(name));
   if (!f) {
-    if (normalizedName == "default") {
+    std::error_code existsError;
+    const bool exists = fs::exists(ConfigPath(name), existsError);
+    if (normalizedName == "default" && !exists && !existsError) {
       LoadDefault();
       return true;
     }
 
-    LastError = "Config file not found: " + ConfigPath(name).string();
+    LastError = "Cannot open config file: " + ConfigPath(name).string();
     return false;
   }
   
   GlobalSettings candidate = CopySettings();
+  // Profiles created before this feature must never inherit enabled writes.
+  candidate.skins = {};
   try {
     json j = json::parse(f);
+    if (!j.is_object()) {
+      LastError = "Config root must be a JSON object";
+      return false;
+    }
+    if (j.contains("skinchanger_favorites")) {
+      const auto &favorites = j.at("skinchanger_favorites");
+      if (!favorites.is_array() || favorites.size() > 512) throw std::runtime_error("Invalid favorites list");
+      for (const auto &value : favorites) {
+        const auto id = value.get<std::string>();
+        if (id.empty() || id.size() > 64 || !std::ranges::all_of(id, [](unsigned char ch) { return std::isalnum(ch) || ch == '-' || ch == '_'; }))
+          throw std::runtime_error("Invalid favorite item ID");
+        if (std::ranges::find(candidate.skins.favorites, id) == candidate.skins.favorites.end()) candidate.skins.favorites.push_back(id);
+      }
+    }
     if (!j.contains("chams_glowRadius") && j.contains("chams_glowWidth")) {
       candidate.chams.glowRadius = j.at("chams_glowWidth").get<float>() * 0.01f;
     }
     if (j.contains("schema_version")) {
-      if (!j["schema_version"].is_number_integer()) {
+      int version = 0;
+      if (!ReadInteger(j["schema_version"], version)) {
         LastError = "Invalid config schema_version";
         return false;
       }
-      const int version = j["schema_version"].get<int>();
       if (version < 1 || version > kConfigSchemaVersion) {
         LastError = "Unsupported config schema version: " +
                     std::to_string(version);
@@ -458,18 +612,36 @@ bool ConfigManager::Load(const std::string &name) {
     auto reg = BuildRegistry(candidate);
     for (const auto &e : reg) {
       if (j.contains(e.key)) {
-        if (e.type == ConfigEntry::BOOL)
-          *reinterpret_cast<bool *>(e.ptr) = j[e.key].get<bool>();
-        else if (e.type == ConfigEntry::INT)
-          *reinterpret_cast<int *>(e.ptr) = j[e.key].get<int>();
-        else if (e.type == ConfigEntry::FLOAT)
-          *reinterpret_cast<float *>(e.ptr) = j[e.key].get<float>();
-        else if (e.type == ConfigEntry::COLOR) {
-          float* c = reinterpret_cast<float *>(e.ptr);
-          auto arr = j[e.key].get<std::vector<float>>();
-          if (arr.size() >= 4) {
-            c[0] = arr[0]; c[1] = arr[1]; c[2] = arr[2]; c[3] = arr[3];
+        const auto &value = j.at(e.key);
+        int integer = 0;
+        float number = 0.0f;
+        bool valid = true;
+        if (e.type == ConfigEntry::BOOL) {
+          valid = value.is_boolean();
+          if (valid) *static_cast<bool *>(e.ptr) = value.get<bool>();
+        } else if (e.type == ConfigEntry::INT || e.type == ConfigEntry::BOX_STYLE ||
+                   e.type == ConfigEntry::HEALTH_STYLE) {
+          valid = ReadInteger(value, integer);
+          if (valid) {
+            if (e.type == ConfigEntry::BOX_STYLE)
+              *static_cast<Features::BoxStyle *>(e.ptr) = static_cast<Features::BoxStyle>(integer);
+            else if (e.type == ConfigEntry::HEALTH_STYLE)
+              *static_cast<Features::HealthBarStyle *>(e.ptr) = static_cast<Features::HealthBarStyle>(integer);
+            else *static_cast<int *>(e.ptr) = integer;
           }
+        } else if (e.type == ConfigEntry::FLOAT) {
+          valid = ReadFloat(value, number);
+          if (valid) *static_cast<float *>(e.ptr) = number;
+        } else if (e.type == ConfigEntry::COLOR) {
+          valid = value.is_array() && value.size() == 4;
+          for (size_t i = 0; valid && i < 4; ++i) {
+            valid = ReadFloat(value[i], number);
+            if (valid) static_cast<float *>(e.ptr)[i] = number;
+          }
+        }
+        if (!valid) {
+          LastError = std::string("Invalid setting type or numeric range: ") + e.key;
+          return false;
         }
       }
     }
@@ -509,16 +681,18 @@ void ConfigManager::ApplySettings(const GlobalSettings& settings) {
   // creation and lifecycle; config code must not inspect its storage.
   static constexpr std::pair<std::string_view, bool (*)(const GlobalSettings &)>
       features[] = {
-          {"ESP", [](const auto &s) { return s.esp.enabled; }},
+          {"ESP", [](const auto &s) { return s.esp.enabled || s.esp.showBulletTracers || s.esp.showHitmarker; }},
           {"Aimbot", [](const auto &s) { return s.aimbot.enabled; }},
           {"Triggerbot", [](const auto &s) { return s.triggerbot.enabled; }},
           {"Misc", [](const auto &s) { return s.misc.awpCrosshair; }},
           {"Bomb", [](const auto &s) { return s.bomb.enabled; }},
+          {"Grenades", [](const auto &s) { return s.grenades.enabled; }},
           {"Chams", [](const auto &s) { return s.chams.enabled; }},
           {"Radar", [](const auto &s) { return s.radar.enabled; }},
           {"DebugOverlay", [](const auto &s) { return s.debug.enabled; }},
           {"RCSSystem", [](const auto &s) { return s.rcs.enabled; }},
           {"SoundEsp", [](const auto &s) { return s.soundEsp.enabled; }},
+          {"Skins", [](const auto &s) { return s.skins.enabled || s.skins.butterflyEnabled || s.skins.agentsEnabled || s.skins.gloves.enabled; }},
       };
   for (const auto &[name, enabled] : features) {
     Features::FeatureManager::SetEnabled(name, enabled(settings));
@@ -531,9 +705,13 @@ void ConfigManager::ApplySettings(const GlobalSettings& settings) {
 std::vector<std::string> ConfigManager::ListConfigs() {
   std::vector<std::string> names;
   std::error_code ec;
-  for (auto &e : fs::directory_iterator(ConfigDir(), ec)) {
-    if (e.path().extension().string() == ".json")
-      names.push_back(e.path().stem().string());
+  for (fs::directory_iterator it(ConfigDir(), ec), end; !ec && it != end; it.increment(ec)) {
+    std::error_code entryError;
+    const auto name = it->path().stem().string();
+    if (it->is_regular_file(entryError) && !entryError &&
+        it->path().extension() == ".json" && name.find('.') == std::string::npos &&
+        IsSafeConfigName(name))
+      names.push_back(name);
   }
   if (ec && ec != std::errc::no_such_file_or_directory) {
     std::cerr << "Config directory listing failed: " << ec.message() << "\n";

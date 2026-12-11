@@ -8,7 +8,10 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <cstdio>
+#include <cstring>
 #include <string_view>
+#include <wrl/client.h>
 
 namespace Render {
 namespace {
@@ -23,6 +26,18 @@ struct PreviewSlot {
 
 PreviewSlot s_enemy{ModelPreview{L"tm_phoenix.glb"}, "Phoenix (Default)"};
 PreviewSlot s_team{ModelPreview{L"ctm_sas.glb"}, "SAS (Default)"};
+
+constexpr const wchar_t *kSkinModels[] = {
+    L"skin_preview/ak47.glb", L"skin_preview/m4a1s.glb", L"skin_preview/glock.glb"};
+constexpr PreviewFinish kFinishes[] = {
+    {},
+    {{0.68f, 0.075f, 0.018f, 0}, {0.98f, 0.54f, 0.12f, 0.86f}},
+    {{0.024f, 0.055f, 0.022f, 1}, {0.38f, 0.44f, 0.15f, 0.88f}},
+    {{0.035f, 0.14f, 0.30f, 2}, {0.74f, 0.89f, 1.0f, 0.90f}},
+};
+static_assert(std::size(kSkinModels) == std::size(Config::kSkinWeapons));
+static_assert(std::size(kFinishes) == std::size(Config::kSkinFinishes));
+ModelPreview s_skinModel{kSkinModels[0], PreviewLayout::Landscape};
 
 void DrawAgentSelector(PreviewSlot &slot) {
   static const auto agents = LoadPreviewAgents();
@@ -205,6 +220,114 @@ void DrawPlayerPreview(const Config::GlobalSettings &settings, const Genesis::Pa
 void ReleasePlayerPreviewResources() {
   s_enemy.model.Reset();
   s_team.model.Reset();
+  s_skinModel.Reset();
+}
+
+void DrawSkinPreview(const Config::GlobalSettings &settings) {
+  if (!UI::BeginCard("SkinPreview")) return;
+  UI::SectionHeader("Weapon skins");
+  auto selected = settings.skinPreview;
+  const bool weaponChanged = UI::Combo("Weapon", &selected.weapon, Config::kSkinWeapons,
+                                       static_cast<int>(std::size(kSkinModels)));
+  auto &finish = selected.finishes[selected.weapon];
+  const bool finishChanged = UI::Combo("Finish", &finish, Config::kSkinFinishes,
+                                       static_cast<int>(std::size(kFinishes)));
+  if (weaponChanged || finishChanged) {
+    Config::MutateSettingsVoid([&](auto &state) {
+      if (weaponChanged) state.skinPreview.weapon = selected.weapon;
+      if (finishChanged) state.skinPreview.finishes[selected.weapon] = finish;
+    });
+  }
+  if (weaponChanged) s_skinModel.ResetOrbit();
+  s_skinModel.Select(kSkinModels[selected.weapon]);
+
+  const float available = ImGui::GetContentRegionAvail().x;
+  const float width = std::min(available, UI::Px(660.0f));
+  if (width > 0) {
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (available - width) * 0.5f);
+    ImGui::InvisibleButton("##SkinPreviewStage", {width, width * (400.0f / 720.0f)});
+    if (ImGui::IsItemVisible()) {
+      const auto lo = ImGui::GetItemRectMin();
+      const auto hi = ImGui::GetItemRectMax();
+      auto &draw = *ImGui::GetWindowDrawList();
+      draw.AddRectFilled(lo, hi, ImGui::GetColorU32(ImGuiCol_FrameBg), UI::Px(12.0f));
+      const bool dragging = ImGui::IsItemActive();
+      const bool reset = ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+      if (reset) s_skinModel.ResetOrbit();
+      const float drag = dragging && !reset && !ImGui::IsItemActivated()
+                             ? ImGui::GetIO().MouseDelta.x : 0.0f;
+      auto *device = Renderer::GetDevice();
+      if (device && s_skinModel.Draw(*device, draw, lo, hi, drag, kFinishes[finish])) {
+        if (dragging || ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+      } else {
+        constexpr char message[] = "Weapon preview unavailable";
+        const auto text = ImGui::CalcTextSize(message);
+        draw.AddText({(lo.x + hi.x - text.x) * 0.5f, (lo.y + hi.y - text.y) * 0.5f},
+                     ImGui::GetColorU32(ImGuiCol_TextDisabled), message);
+      }
+    }
+  }
+  ImGui::TextDisabled("Preview only. Drag to rotate. Double-click to reset.");
+  UI::EndCard();
+}
+
+bool TestSkinPreview() {
+  using Microsoft::WRL::ComPtr;
+  ComPtr<ID3D11Device> device;
+  ComPtr<ID3D11DeviceContext> context;
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+                               D3D11_SDK_VERSION, &device, nullptr, &context))) return false;
+
+  const auto capture = [&](ID3D11ShaderResourceView &view) {
+    ComPtr<ID3D11Resource> resource;
+    view.GetResource(&resource);
+    ComPtr<ID3D11Texture2D> texture, staging;
+    if (FAILED(resource.As(&texture))) return std::vector<uint32_t>{};
+    D3D11_TEXTURE2D_DESC desc{};
+    texture->GetDesc(&desc);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (FAILED(device->CreateTexture2D(&desc, nullptr, &staging))) return std::vector<uint32_t>{};
+    context->CopyResource(staging.Get(), texture.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return std::vector<uint32_t>{};
+    std::vector<uint32_t> pixels(static_cast<size_t>(desc.Width) * desc.Height);
+    for (UINT y = 0; y < desc.Height; ++y) {
+      std::memcpy(pixels.data() + static_cast<size_t>(y) * desc.Width,
+                  static_cast<const std::byte *>(mapped.pData) + static_cast<size_t>(y) * mapped.RowPitch,
+                  static_cast<size_t>(desc.Width) * sizeof(uint32_t));
+    }
+    context->Unmap(staging.Get(), 0);
+    return pixels;
+  };
+
+  for (size_t weapon = 0; weapon < std::size(kSkinModels); ++weapon) {
+    ModelPreview model{kSkinModels[weapon], PreviewLayout::Landscape};
+    std::array<std::vector<uint32_t>, std::size(kFinishes)> frames;
+    for (size_t finish = 0; finish < frames.size(); ++finish) {
+      auto *view = model.Render(*device.Get(), kFinishes[finish]);
+      if (!view) {
+        std::fprintf(stderr, "Could not render %s\n", Config::kSkinWeapons[weapon]);
+        return false;
+      }
+      auto &pixels = frames[finish];
+      pixels = capture(*view);
+      const auto covered = std::ranges::count_if(pixels, [](uint32_t pixel) { return pixel >> 24; });
+      if (covered < 3000) return false;
+      for (size_t other = 0; other < finish; ++other) {
+        if (frames[other].size() != pixels.size()) return false;
+        size_t changed = 0;
+        for (size_t i = 0; i < pixels.size(); ++i) {
+          if ((pixels[i] >> 24) != (frames[other][i] >> 24)) return false;
+          changed += pixels[i] != frames[other][i];
+        }
+        if (changed < static_cast<size_t>(covered) / 2) return false;
+      }
+    }
+    std::printf("%s: %zu distinct finishes, same silhouette\n", Config::kSkinWeapons[weapon], frames.size());
+  }
+  return true;
 }
 
 } // namespace Render

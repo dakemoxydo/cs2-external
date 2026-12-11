@@ -33,6 +33,7 @@ void Misc::Render(const FeatureFrame &frame, Render::DrawList &drawList) {
   }
 
   if (!s.awpCrosshair) return;
+  if (!frame.game.localAlive) return;
 
   bool isScoped = frame.game.localScoped;
   if (isScoped) return;

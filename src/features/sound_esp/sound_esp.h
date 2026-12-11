@@ -21,6 +21,7 @@ public:
   void Render(const FeatureFrame &frame, Render::DrawList &drawList) override;
   std::string_view GetName() override { return "SoundEsp"; }
   void RenderUI() override;
+  void OnDisable() override { ResetState(); }
 
 private:
   void ResetState();
@@ -28,6 +29,7 @@ private:
   std::vector<SoundRing> m_rings;
   uint64_t m_lastAudioEventId = 0;
   uintptr_t m_lastObservedLocalPawn = 0;
+  float m_lastFrameTime = 0.0f;
 };
 
 } // namespace Features

@@ -64,6 +64,21 @@ void RenderRadarCard(Config::GlobalSettings &settings) {
       settings.radar.mapIndex = mapIndex;
     }
 
+    if (settings.radar.mapIndex == 0) {
+      float calibration = settings.radar.mapCalibration;
+      if (UI::SliderFloat("Custom Scale", &calibration, 0.1f, 5.0f, "%.2f")) {
+        Commit([&](auto &state) { state.radar.mapCalibration = calibration; });
+        settings.radar.mapCalibration = calibration;
+      }
+    }
+
+    const char *aspects[] = {"Native", "4:3", "16:10", "5:4"};
+    int stretch = settings.radar.stretchType;
+    if (UI::Combo("Aspect Correction", &stretch, aspects, 4)) {
+      Commit([&](auto &state) { state.radar.stretchType = stretch; });
+      settings.radar.stretchType = stretch;
+    }
+
     float radarZoom = settings.radar.zoom;
     if (UI::SliderFloat("Zoom", &radarZoom, 0.10f, 3.0f, "%.2f")) {
       Commit([&](auto &state) { state.radar.zoom = radarZoom; });
@@ -250,6 +265,67 @@ void RenderAlertsCard(Config::GlobalSettings &settings) {
   UI::EndCard();
 }
 
+void RenderGrenadeCard(Config::GlobalSettings &settings) {
+  if (!UI::BeginCard("GrenadePrediction")) return;
+  UI::SectionHeader("Grenades", "Independent throw preview. No Player ESP or Chams required.");
+  auto toggle=[&](const char *label,bool Features::GrenadesConfig::*field) {
+    bool value=settings.grenades.*field;
+    if (UI::SettingToggle(label,&value)) {
+      Commit([&](auto &state) { state.grenades.*field=value; });
+      settings.grenades.*field=value;
+    }
+  };
+  toggle("Enable Grenades",&Features::GrenadesConfig::enabled);
+  if (settings.grenades.enabled) {
+    toggle("Throw Preview",&Features::GrenadesConfig::preview);
+    toggle("Flying Grenades",&Features::GrenadesConfig::projectiles);
+    toggle("Observed Trails",&Features::GrenadesConfig::trails);
+    toggle("Predicted Flight",&Features::GrenadesConfig::futurePaths);
+    toggle("Bounce Markers",&Features::GrenadesConfig::bounceMarkers);
+    toggle("Names and Status",&Features::GrenadesConfig::labels);
+    auto slider=[&](const char *label,float Features::GrenadesConfig::*field,float min,float max,const char *format) {
+      float value=settings.grenades.*field;
+      if (UI::SliderFloat(label,&value,min,max,format)) {
+        Commit([&](auto &state) { state.grenades.*field=value; }); settings.grenades.*field=value;
+      }
+    };
+    slider("Line Width",&Features::GrenadesConfig::lineWidth,1,5,"%.1f px");
+    slider("Keep After Throw",&Features::GrenadesConfig::releaseSeconds,3,5,"%.1f s");
+    slider("Prediction Horizon",&Features::GrenadesConfig::horizon,1,8,"%.1f s");
+  }
+  UI::EndCard();
+}
+
+void RenderGrenadeAppearance(Config::GlobalSettings &settings) {
+  if (!UI::BeginCard("GrenadeAppearance")) return;
+  UI::SectionHeader("Trajectory", "Solid: throw preview. Dashed: predicted flight.");
+  auto color=[&](const char *label,float (Features::GrenadesConfig::*field)[4]) {
+    float value[4]; std::copy_n(settings.grenades.*field,4,value);
+    if (UI::ColorRow(label,value)) {
+      Commit([&](auto &state) { std::copy_n(value,4,state.grenades.*field); });
+      std::copy_n(value,4,settings.grenades.*field);
+    }
+  };
+  color("Preview Color",&Features::GrenadesConfig::previewColor);
+  color("Flight Color",&Features::GrenadesConfig::projectileColor);
+  color("Bounce Color",&Features::GrenadesConfig::bounceColor);
+  UI::HelpText("Approximate static-map prediction. Moving objects and surface materials can change the real flight.");
+  UI::HelpText("Hold a grenade to preview. Throw strength follows the pin-pulled state. Observed trails show sampled positions.");
+  if (ImGui::TreeNode("Physics calibration")) {
+    auto slider=[&](const char *label,float Features::GrenadesConfig::*field,float min,float max,const char *format) {
+      float value=settings.grenades.*field;
+      if (UI::SliderFloat(label,&value,min,max,format)) {
+        Commit([&](auto &state) { state.grenades.*field=value; }); settings.grenades.*field=value;
+      }
+    };
+    slider("Gravity",&Features::GrenadesConfig::gravity,100,1000,"%.0f u/s2");
+    slider("Full Throw Speed",&Features::GrenadesConfig::throwSpeed,100,1000,"%.0f u/s");
+    slider("Bounce Elasticity",&Features::GrenadesConfig::elasticity,0,0.9f,"%.2f");
+    ImGui::TreePop();
+  }
+  UI::EndCard();
+}
+
 } // namespace
 
 void RenderTabWorld(int subTab) {
@@ -259,6 +335,8 @@ void RenderTabWorld(int subTab) {
       [&] {
       if (subTab == 0) {
         RenderRadarCard(settings);
+      } else if (subTab == 2) {
+        RenderGrenadeCard(settings);
       } else {
         RenderSoundEspCard(settings);
       }
@@ -266,6 +344,8 @@ void RenderTabWorld(int subTab) {
       [&] {
       if (subTab == 0) {
         RenderRadarColorsCard(settings);
+      } else if (subTab == 2) {
+        RenderGrenadeAppearance(settings);
       } else {
         RenderAlertsCard(settings);
       }

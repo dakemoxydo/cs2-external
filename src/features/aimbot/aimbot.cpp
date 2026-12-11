@@ -1,5 +1,7 @@
 #include "aimbot.h"
 #include "aimbot_config.h"
+#include "aim_geometry.h"
+#include "core/game/local_geometry.h"
 #include "../../config/settings.h"
 #include "../../core/game/game_manager.h"
 #include "../../core/math/math.h"
@@ -38,6 +40,11 @@ void Aimbot::SendMouse(float dpitch, float dyaw, float sensitivity) {
 
   float fx = -dyaw * countsPerDeg + dxRemainder_;
   float fy = dpitch * countsPerDeg + dyRemainder_;
+  if (!std::isfinite(fx) || !std::isfinite(fy) || std::abs(fx) > 32767.0f ||
+      std::abs(fy) > 32767.0f) {
+    dxRemainder_ = dyRemainder_ = 0.0f;
+    return;
+  }
 
   // Near target noise reduction to eliminate jitter
   float totalMove = sqrtf(fx * fx + fy * fy);
@@ -55,7 +62,9 @@ void Aimbot::SendMouse(float dpitch, float dyaw, float sensitivity) {
   dyRemainder_ = fy - static_cast<float>(dy);
 
   if (dx != 0 || dy != 0) {
-      Input::InputManager::SendMouseDelta(dx, dy);
+      if (!Input::InputManager::SendMouseDelta(dx, dy)) {
+        dxRemainder_ = dyRemainder_ = 0.0f;
+      }
   }
 }
 
@@ -86,17 +95,22 @@ void Aimbot::Update(const FeatureFrame &frame) {
          A.hotkey, A.targetBone, A.fov, A.smooth, A.jitter, A.sensitivity};
   }
 
-  if (!s.enabled) { ResetState(); return; }
-  if (Render::Menu::IsOpen()) { ResetState(); return; }
-  if (!Input::InputManager::IsKeyDown(s.hotkey)) { ResetState(); return; }
-  if (s.onlyScoped && !frame.game.localScoped) { ResetState(); return; }
+  const bool allowed = s.enabled && frame.game.localEyeValid && Core::FinitePosition(frame.game.localEyePos) &&
+      !Render::Menu::IsOpen() &&
+      Input::InputManager::CanSendMouse() && Input::InputManager::IsKeyDown(s.hotkey) &&
+      (!s.onlyScoped || frame.game.localScoped);
+  if (!inputActivity_.Continue(frame.game, allowed)) { ResetState(); return; }
+  if (s.targetBone < 0 || !std::isfinite(s.fov) || !std::isfinite(s.jitter) ||
+      !std::isfinite(s.smooth) || !std::isfinite(s.sensitivity)) { ResetState(); return; }
+  if (!inputActivity_.NewSample(frame.game)) return;
 
   const auto &snapshot = frame.game;
   SDK::Vector3 eyePos = snapshot.localEyePos;
   SDK::Vector2 eyeAngles = snapshot.localAngles;
+  if(!std::isfinite(eyeAngles.x)||!std::isfinite(eyeAngles.y)) { ResetState(); return; }
 
   const auto &players = snapshot.players;
-  if (players.empty()) return;
+  if (players.empty()) { ResetState(); return; }
 
   const SDK::Entity *bestTarget = nullptr;
   float bestAngleDelta = s.fov;
@@ -110,13 +124,14 @@ void Aimbot::Update(const FeatureFrame &frame) {
     bestTarget = nullptr;
     bestAngleDelta = s.fov;
     for (const auto &p : players) {
-      if (p.health <= 0 || p.health > 100) continue;
+      if (!p.IsValid() || !p.IsAlive()) continue;
       if (s.teamCheck && p.isTeammate) continue;
       if (s.visibleOnly && !p.isSpotted) continue;
       if (lastTarget_ != 0 && p.address != lastTarget_ && s.targetLock) continue;
-      if (p.bonePositions.empty() || s.targetBone >= (int)p.bonePositions.size()) continue;
+      if (s.targetBone>=static_cast<int>(p.aimPoints.size())||!p.aimPoints[s.targetBone])continue;
 
-      SDK::Vector3 bonePos = p.bonePositions[s.targetBone];
+      SDK::Vector3 bonePos = *p.aimPoints[s.targetBone];
+      if(!Core::FinitePosition(bonePos))continue;
       SDK::Vector2 targetAngles = Core::Math::CalcAngle(eyePos, bonePos);
 
       float dp = Core::Math::DeltaAngle(eyeAngles.x, targetAngles.x);
@@ -132,12 +147,11 @@ void Aimbot::Update(const FeatureFrame &frame) {
       ++retryCount;
       if (retryCount <= MAX_RETRIES) { retryWithoutLock = true; continue; }
     }
-    if (!bestTarget) return;
+    if (!bestTarget) { ResetState(); return; }
 
-    SDK::Vector3 targetPos = bestTarget->bonePositions[s.targetBone];
-    float jBase = kJitterTable[jitterIndex_ & 15] * s.jitter * 40.0f;
+    SDK::Vector3 targetPos = *bestTarget->aimPoints[s.targetBone];
+    const float timingVariation=kJitterTable[jitterIndex_ & 15]*std::clamp(s.jitter,0.0f,0.15f);
     jitterIndex_ = (jitterIndex_ + 1) & 15;
-    targetPos.z += jBase;
 
     SDK::Vector2 finalTargetAngles = Core::Math::CalcAngle(eyePos, targetPos);
 
@@ -151,7 +165,7 @@ void Aimbot::Update(const FeatureFrame &frame) {
     lastTotalDelta_ = totalDelta;
     if (GetTickCount64() < pauseUntil_) { lastTarget_ = bestTarget->address; return; }
 
-    float baseSmooth = fmaxf(1.0f, s.smooth);
+    float baseSmooth = fmaxf(1.0f, s.smooth*(1+timingVariation));
     float step = totalDelta / baseSmooth;
     if (totalDelta < 0.15f) { step *= 0.2f; }
     else { float minVel = 0.35f / baseSmooth; if (step < minVel) step = minVel; }
@@ -171,6 +185,7 @@ void Aimbot::Render(const FeatureFrame &frame, Render::DrawList &drawList) {
   showFov = frame.settings.aimbot.showFov;
   fov = frame.settings.aimbot.fov;
   if (!isEnabled || !showFov) return;
+  if (!frame.game.localAlive) return;
 
   int gameW = Render::Overlay::GetGameWidth();
   int gameH = Render::Overlay::GetGameHeight();
@@ -178,8 +193,8 @@ void Aimbot::Render(const FeatureFrame &frame, Render::DrawList &drawList) {
 
   float cx = gameW * 0.5f;
   float cy = gameH * 0.5f;
-  constexpr float CS2_HFOV = 106.0f;
-  float radiusPx = (fov / CS2_HFOV) * gameW;
+  float radiusPx = AimFovRadius(fov, frame.game.viewMatrix, gameW);
+  if (radiusPx <= 0.0f) return;
   float circleCol[4] = {1.0f, 1.0f, 1.0f, 0.35f};
   drawList.DrawCircle(cx, cy, radiusPx, circleCol, 64, 1.0f);
 }

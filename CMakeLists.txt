@@ -50,6 +50,14 @@ set(SOURCES
     src/core/game/game_manager_getters.cpp
     src/core/game/game_state_store.cpp
     src/core/game/visibility_manager.cpp
+    src/core/game/grenade_reader.cpp
+    src/core/world/map_geometry.cpp
+    src/core/world/collision_world.cpp
+    src/core/world/collision_map.cpp
+    src/features/esp/bullet_effects.cpp
+    src/features/esp/bullet_tracers.cpp
+    src/features/grenades/prediction.cpp
+    src/features/grenades/grenades.cpp
     src/core/math/math.cpp
     src/core/memory/pattern_scanner.cpp
     src/core/process/module.cpp
@@ -62,6 +70,18 @@ set(SOURCES
     src/core/sdk/offset_parser.cpp
     src/core/sdk/updater.cpp
     src/features/feature_manager.cpp
+    src/features/skins/skins.cpp
+    src/features/skins/cosmetic_catalog.cpp
+    src/features/skins/agent_model_program.cpp
+    src/features/skins/skin_patch.cpp
+    src/features/skins/skin_call_program.cpp
+    src/features/skins/glove_state.cpp
+    src/features/skins/skin_image.cpp
+    src/features/skins/active_weapon.cpp
+    src/features/skins/weapon_inventory.cpp
+    src/features/skins/knife_inventory.cpp
+    src/features/skins/knife_model.cpp
+    src/features/skins/knife_model_program.cpp
     src/features/aimbot/aimbot.cpp
     src/features/bomb/bomb.cpp
     src/features/chams/chams.cpp
@@ -81,6 +101,8 @@ set(SOURCES
     src/render/menu/tab_legit.cpp
     src/render/menu/tab_misc.cpp
     src/render/menu/tab_settings.cpp
+    src/render/menu/tab_skins.cpp
+    src/render/menu/cosmetic_images.cpp
     src/render/menu/tab_visuals.cpp
     src/render/menu/tab_world.cpp
     src/render/menu/ui_components.cpp
@@ -159,6 +181,9 @@ install(DIRECTORY "${CMAKE_SOURCE_DIR}/assets/maps"
     DESTINATION assets COMPONENT MapAssets OPTIONAL
     FILES_MATCHING PATTERN "*.glb"
 )
+install(FILES assets/skin_preview/ak47.glb assets/skin_preview/m4a1s.glb assets/skin_preview/glock.glb
+    DESTINATION assets/skin_preview COMPONENT SkinPreviewAssets OPTIONAL)
+install(DIRECTORY "${CMAKE_SOURCE_DIR}/assets/cosmetics" DESTINATION assets)
 install(TARGETS cs2overlay GenesisLauncher RUNTIME DESTINATION .)
 add_custom_command(TARGET GenesisLauncher POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:GenesisLauncher>/assets/launcher"

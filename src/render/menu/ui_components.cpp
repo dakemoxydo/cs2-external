@@ -20,13 +20,20 @@ constexpr int kBindableKeys[] = {
     VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2,
     VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU,
     VK_INSERT, VK_END, VK_HOME, VK_DELETE, VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN,
+    VK_SPACE, VK_TAB, VK_RETURN, VK_BACK, VK_PRIOR, VK_NEXT,
     VK_F1, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_F10, VK_F11, VK_F12,
-    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'Z', 'X', 'C', 'V', 'F', 'G', 'H', 'R', 'T', 'B',
+    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
+    'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M',
+    'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z',
+    VK_NUMPAD0, VK_NUMPAD1, VK_NUMPAD2, VK_NUMPAD3, VK_NUMPAD4,
+    VK_NUMPAD5, VK_NUMPAD6, VK_NUMPAD7, VK_NUMPAD8, VK_NUMPAD9,
+    VK_MULTIPLY, VK_ADD, VK_SUBTRACT, VK_DECIMAL, VK_DIVIDE,
 };
 std::array<bool, std::size(kBindableKeys)> s_lastKeyDown{};
 
 const char *KeyLabel(int key, char (&buffer)[12]) {
   switch (key) {
+  case 0: return "Unbound";
   case VK_LBUTTON: return "LMB";
   case VK_RBUTTON: return "RMB";
   case VK_MBUTTON: return "MMB";
@@ -43,6 +50,12 @@ const char *KeyLabel(int key, char (&buffer)[12]) {
   case VK_RIGHT: return "Right";
   case VK_UP: return "Up";
   case VK_DOWN: return "Down";
+  case VK_SPACE: return "Space";
+  case VK_TAB: return "Tab";
+  case VK_RETURN: return "Enter";
+  case VK_BACK: return "Backspace";
+  case VK_PRIOR: return "Page Up";
+  case VK_NEXT: return "Page Down";
   default:
     if (key >= VK_F1 && key <= VK_F12) {
       std::snprintf(buffer, sizeof(buffer), "F%d", key - VK_F1 + 1);
@@ -286,7 +299,11 @@ bool SettingHotkey(const char *label, int &key) {
   const bool pressed = ImGui::Button(buttonLabel, {width, 0.0f});
   if (listening) ImGui::PopStyleColor();
 
-  if (listening && (pressed || KeyDown(VK_ESCAPE))) {
+  if (listening && KeyDown(VK_BACK)) {
+    key = 0;
+    changed = true;
+    CancelHotkeyCapture();
+  } else if (listening && (pressed || KeyDown(VK_ESCAPE))) {
     CancelHotkeyCapture();
   } else if (listening) {
     for (size_t i = 0; i < s_lastKeyDown.size(); ++i) {
@@ -305,6 +322,7 @@ bool SettingHotkey(const char *label, int &key) {
       s_lastKeyDown[i] = KeyDown(kBindableKeys[i]);
     }
   }
+  ImGui::SetItemTooltip("Click to bind. Escape cancels. Backspace clears.");
   ImGui::PopID();
   return changed;
 }

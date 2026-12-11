@@ -1,6 +1,7 @@
 #include "feature_manager.h"
 #include "aimbot/aimbot.h"
 #include "bomb/bomb.h"
+#include "grenades/grenades.h"
 #include "chams/chams.h"
 #include "debug_overlay/debug_overlay.h"
 #include "esp/esp.h"
@@ -9,6 +10,7 @@
 #include "triggerbot/triggerbot.h"
 #include "rcs/rcs.h"
 #include "sound_esp/sound_esp.h"
+#include "skins/skins.h"
 #include "feature_base.h"
 #include "utils/logger.h"
 #include <algorithm>
@@ -94,10 +96,12 @@ void FeatureManager::RegisterAll() {
   RegisterFeature("Triggerbot", []() { return std::make_unique<Triggerbot>(); });
   RegisterFeature("Misc", []() { return std::make_unique<Misc>(); });
   RegisterFeature("Bomb", []() { return std::make_unique<Bomb>(); });
+  RegisterFeature("Grenades", []() { return std::make_unique<Grenades>(); });
   RegisterFeature("Radar", []() { return std::make_unique<Radar>(); });
   RegisterFeature("DebugOverlay", []() { return std::make_unique<DebugOverlay>(); });
   RegisterFeature("RCSSystem", []() { return std::make_unique<RCSSystem>(); });
   RegisterFeature("SoundEsp", []() { return std::make_unique<SoundEsp>(); });
+  RegisterFeature("Skins", []() { return std::make_unique<Skins>(); });
 }
 
 bool FeatureManager::HasEnabledFeatures() {

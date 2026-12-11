@@ -3,11 +3,13 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 #include "../memory/memory_manager.h"
 #include "offsets.h"
 #include "structs.h"
+#include "core/game/local_geometry.h"
 
 namespace SDK {
 
@@ -49,12 +51,12 @@ public:
     return Core::MemoryManager::Read<Vector3>(address + GetOffsets().m_vOldOrigin);
   }
   
-  Vector3 GetCameraPos() const {
-    Vector3 origin = GetOldOrigin();
-    if (GetOffsets().m_vecViewOffset == 0) return origin;
-    Vector3 viewOffset =
-        Core::MemoryManager::Read<Vector3>(address + GetOffsets().m_vecViewOffset);
-    return { origin.x + viewOffset.x, origin.y + viewOffset.y, origin.z + viewOffset.z };
+  std::optional<Vector3> GetCameraPos() const {
+    const auto &o=GetOffsets();
+    if(o.m_vOldOrigin<=0||o.m_vecViewOffset<=0)return std::nullopt;
+    const auto origin=Core::MemoryManager::ReadOptional<Vector3>(address+o.m_vOldOrigin);
+    const auto offset=Core::MemoryManager::ReadOptional<Vector3>(address+o.m_vecViewOffset);
+    return origin&&offset ? Core::ComposeEyePosition(*origin,*offset) : std::nullopt;
   }
   
   Vector2 GetEyeAngles() const {
@@ -162,6 +164,15 @@ public:
     return Core::MemoryManager::Read<float>(weaponData + O.m_flRange);
   }
 
+  std::optional<int32_t> GetServerHitCount() const {
+    const auto &O = GetOffsets();
+    if (O.m_pBulletServices <= 0 || O.m_totalHitsOnServer <= 0) return std::nullopt;
+    const auto services = Core::MemoryManager::ReadOptional<uintptr_t>(address + O.m_pBulletServices);
+    if (!services || *services < Core::Constants::MIN_VALID_ADDRESS ||
+        *services > Core::Constants::MAX_VALID_ADDRESS) return std::nullopt;
+    return Core::MemoryManager::ReadOptional<int32_t>(*services + O.m_totalHitsOnServer);
+  }
+
   std::vector<BulletImpactInfo> GetBulletImpacts() const {
     std::vector<BulletImpactInfo> impacts;
     const auto &O = GetOffsets();
@@ -177,6 +188,9 @@ public:
 
     constexpr uintptr_t kBulletVectorOffset = 0x48;
     constexpr int kMaxImpacts = 64;
+    // Some schemas use this location for the hit counter. Let the caller use
+    // its predicted tracer when the impact vector layout is unavailable.
+    if (O.m_totalHitsOnServer == kBulletVectorOffset) return impacts;
 
     const uintptr_t vectorBase = bulletServices + kBulletVectorOffset;
     const uintptr_t dataPtr = Core::MemoryManager::Read<uintptr_t>(vectorBase);

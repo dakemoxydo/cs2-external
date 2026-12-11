@@ -1,5 +1,6 @@
 #include "tab_visuals.h"
 #include "ui_components.h"
+#include "features/esp/bullet_effects.h"
 #include "config/settings.h"
 #include "core/game/game_manager.h"
 #include "features/chams/chams.h"
@@ -190,8 +191,8 @@ void RenderTraceCard(Config::GlobalSettings &settings) {
     return;
   }
 
-  UI::SectionHeader("Preview Helpers",
-                    "Screen-space feedback for shots and hit registration.");
+  UI::SectionHeader("Shot Effects",
+                    "Animated tracers and impacts aligned to map surfaces.");
 
   bool showBulletTracers = settings.esp.showBulletTracers;
   if (UI::SettingToggle("Bullet Tracers", &showBulletTracers)) {
@@ -200,6 +201,30 @@ void RenderTraceCard(Config::GlobalSettings &settings) {
   }
 
   if (settings.esp.showBulletTracers) {
+    int style=settings.esp.bulletTracerStyle;
+    if (UI::Combo("Tracer Style", &style, Features::kBulletTracerStyles,
+                  static_cast<int>(std::size(Features::kBulletTracerStyles)))) {
+      Commit([&](auto &state) { state.esp.bulletTracerStyle=style; });
+      settings.esp.bulletTracerStyle=style;
+    }
+    int impact=settings.esp.bulletImpactStyle;
+    if (UI::Combo("Impact Effect", &impact, Features::kBulletImpactStyles,
+                  static_cast<int>(std::size(Features::kBulletImpactStyles)))) {
+      Commit([&](auto &state) { state.esp.bulletImpactStyle=impact; });
+      settings.esp.bulletImpactStyle=impact;
+    }
+    const auto pos=ImGui::GetCursorScreenPos();
+    const ImVec2 size{ImGui::GetContentRegionAvail().x,UI::Px(120)};
+    auto *preview=ImGui::GetWindowDrawList();
+    preview->AddRectFilled(pos,{pos.x+size.x,pos.y+size.y},IM_COL32(10,15,24,185),UI::Px(8));
+    Features::BulletFx::DrawPreview(*preview,pos.x,pos.y,size.x,size.y,settings.esp,static_cast<float>(ImGui::GetTime()));
+    ImGui::Dummy(size);
+    ImGui::TextDisabled("Style preview");
+    bool collision=settings.esp.bulletTracerMapCollision;
+    if (UI::SettingToggle("Map Surface Impacts",&collision)) {
+      Commit([&](auto &state) { state.esp.bulletTracerMapCollision=collision; });
+      settings.esp.bulletTracerMapCollision=collision;
+    }
     float tracerColor[4];
     CopyColor(tracerColor, settings.esp.bulletTracerColor);
     if (UI::ColorRow("Tracer Color", tracerColor)) {
@@ -210,6 +235,11 @@ void RenderTraceCard(Config::GlobalSettings &settings) {
     }
 
     float tracerThickness = settings.esp.bulletTracerThickness;
+    float accent[4]; CopyColor(accent,settings.esp.bulletTracerAccentColor);
+    if (UI::ColorRow("Accent Color",accent)) {
+      Commit([&](auto &state) { CopyColor(state.esp.bulletTracerAccentColor,accent); });
+      CopyColor(settings.esp.bulletTracerAccentColor,accent);
+    }
     if (UI::SliderFloat("Tracer Thickness", &tracerThickness, 1.0f, 5.0f,
                            "%.1f")) {
       Commit([&](auto &state) {
@@ -224,6 +254,41 @@ void RenderTraceCard(Config::GlobalSettings &settings) {
       Commit([&](auto &state) { state.esp.bulletTracerLife = tracerLife; });
       settings.esp.bulletTracerLife = tracerLife;
     }
+    auto slider=[&](const char *label,float Features::EspConfig::*field,float min,float max,const char *format) {
+      float value=settings.esp.*field;
+      if (UI::SliderFloat(label,&value,min,max,format)) {
+        Commit([&](auto &state) { state.esp.*field=value; }); settings.esp.*field=value;
+      }
+    };
+    slider("Glow",&Features::EspConfig::bulletTracerGlow,0,2,"%.2f");
+    slider("Animation Speed",&Features::EspConfig::bulletTracerMotion,0.2f,3,"%.2f");
+    bool muzzle=settings.esp.bulletTracerMuzzleOrigin;
+    if(UI::SettingToggle("Calibrated Muzzle Origin",&muzzle)) {
+      Commit([&](auto &state) {state.esp.bulletTracerMuzzleOrigin=muzzle;});settings.esp.bulletTracerMuzzleOrigin=muzzle;
+    }
+    if(muzzle&&ImGui::TreeNode("Align barrel marker")) {
+      slider("Muzzle Horizontal",&Features::EspConfig::bulletTracerMuzzleX,0,1,"%.3f");
+      slider("Muzzle Vertical",&Features::EspConfig::bulletTracerMuzzleY,0,1,"%.3f");
+      const auto display=ImGui::GetIO().DisplaySize;
+      const ImVec2 marker{display.x*settings.esp.bulletTracerMuzzleX,display.y*settings.esp.bulletTracerMuzzleY};
+      auto *dl=ImGui::GetForegroundDrawList();
+      dl->AddCircle(marker,7,IM_COL32(255,215,90,255),20,2);
+      dl->AddLine({marker.x-12,marker.y},{marker.x+12,marker.y},IM_COL32(255,215,90,255));
+      dl->AddLine({marker.x,marker.y-12},{marker.x,marker.y+12},IM_COL32(255,215,90,255));
+      UI::HelpText("Align the yellow marker with the barrel tip. This is a visual calibration, not a live muzzle attachment; adjust it after changing weapon/viewmodel/hand.");
+      ImGui::TreePop();
+    }
+    if (settings.esp.bulletImpactStyle!=5) {
+      float impactColor[4];CopyColor(impactColor,settings.esp.bulletTracerImpactColor);
+      if (UI::ColorRow("Impact Color",impactColor)) {
+        Commit([&](auto &state) { CopyColor(state.esp.bulletTracerImpactColor,impactColor); });
+        CopyColor(settings.esp.bulletTracerImpactColor,impactColor);
+      }
+      slider("Impact Radius",&Features::EspConfig::bulletTracerImpactRadius,2,128,"%.0f u");
+      slider("Impact Thickness",&Features::EspConfig::bulletTracerImpactThickness,0.5f,6,"%.1f px");
+      slider("Impact Lifetime",&Features::EspConfig::bulletImpactLife,0.1f,3,"%.2f s");
+    }
+    UI::HelpText("Surface effects use static map geometry. A traced wall contact is a prediction; observed impact events refine it.");
   }
 
   bool showHitmarker = settings.esp.showHitmarker;
@@ -491,7 +556,6 @@ void RenderScreenEffectsCard(Config::GlobalSettings &settings) {
 
 void RenderTabVisuals(int subTab) {
   Config::GlobalSettings settings = Config::CopySettings();
-
   UI::SettingsColumns(
       [&] {
       if (subTab == 0) {

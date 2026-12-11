@@ -1,10 +1,30 @@
 #include "core/game/game_state_store.h"
 #include "core/game/player_death_tracker.h"
+#include "core/game/server_hit_tracker.h"
 
 #include <cassert>
 #include <iostream>
 
 namespace {
+
+bool TestServerHitTracking() {
+  Core::ServerHitTracker tracker;
+  constexpr uintptr_t pawn = 0x2000;
+  constexpr uintptr_t nextPawn = 0x3000;
+  if (tracker.Observe(pawn, 7)) return false;              // First sample is a baseline.
+  if (tracker.Observe(pawn, 7)) return false;              // Miss or another player's hit.
+  if (!tracker.Observe(pawn, 8)) return false;             // Local hit.
+  if (tracker.Observe(pawn, 8)) return false;              // No duplicate.
+  if (!tracker.Observe(pawn, 10)) return false;            // Multiple confirmations between updates.
+  if (tracker.Observe(pawn, 0)) return false;              // Counter reset.
+  if (!tracker.Observe(pawn, 1)) return false;
+  if (tracker.Observe(nextPawn, 14)) return false;         // Pawn changed.
+  if (tracker.Observe(nextPawn, std::nullopt)) return false;
+  if (tracker.Observe(nextPawn, 15)) return false;         // New baseline after failed read.
+  if (tracker.Observe(nextPawn, -1)) return false;
+  if (tracker.Observe(nextPawn, 16)) return false;
+  return tracker.Observe(nextPawn, 17);
+}
 
 bool TestPlayerDeathTracking() {
   using namespace std::chrono_literals;
@@ -67,11 +87,20 @@ int main() {
   store.Publish(std::move(frame));
 
   const auto published = store.Load();
+  if (published->publishedAt == std::chrono::steady_clock::time_point{} ||
+      published->publishedAt > std::chrono::steady_clock::now()) {
+    std::cerr << "Published snapshot has no valid monotonic capture timestamp\n";
+    return 1;
+  }
   assert(published->clientBase == 0x1234);
   assert(published->localTeam == 3);
   assert(published->localWeaponName == "weapon_ak47");
   if (!TestPlayerDeathTracking()) {
     std::cerr << "Player death tracking regression\n";
+    return 1;
+  }
+  if (!TestServerHitTracking()) {
+    std::cerr << "Server hit counter tracking regression\n";
     return 1;
   }
   return 0;

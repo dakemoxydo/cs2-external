@@ -7,6 +7,7 @@
 #include "tab_legit.h"
 #include "tab_misc.h"
 #include "tab_settings.h"
+#include "tab_skins.h"
 #include "tab_visuals.h"
 #include "tab_world.h"
 #include "ui_components.h"
@@ -33,7 +34,7 @@ constexpr auto kOpenDuration = std::chrono::milliseconds(190);
 constexpr auto kCloseDuration = std::chrono::milliseconds(120);
 constexpr auto kPageDuration = std::chrono::milliseconds(150);
 
-enum class Section { Visuals, World, Combat, Utilities, Settings };
+enum class Section { Visuals, World, Combat, Utilities, Skins, Settings };
 struct Destination {
   const char *label;
   UI::Icon icon;
@@ -43,13 +44,15 @@ constexpr std::array kDestinations{
     Destination{"World", UI::Icon::World},
     Destination{"Combat", UI::Icon::Combat},
     Destination{"Utilities", UI::Icon::Tools},
+    Destination{"Skins", UI::Icon::Layers},
     Destination{"Settings", UI::Icon::Settings},
 };
 constexpr std::array<std::array<const char *, 3>, kDestinations.size()> kSubTabs{{
     {"Players", "Effects"},
-    {"Radar", "Sound"},
+    {"Radar", "Sound", "Grenades"},
     {"Aimbot", "Triggerbot", "Recoil"},
     {"Crosshair"},
+    {},
     {"Profiles", "System"},
 }};
 
@@ -243,6 +246,7 @@ void RenderSectionContent(Section section, int subTab) {
   case Section::World: RenderTabWorld(subTab); break;
   case Section::Combat: RenderTabLegit(subTab); break;
   case Section::Utilities: RenderTabMisc(subTab); break;
+  case Section::Skins: RenderTabSkins(subTab); break;
   case Section::Settings: RenderTabSettings(subTab); break;
   }
 }

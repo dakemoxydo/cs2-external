@@ -2,6 +2,7 @@
 
 #include "core/sdk/entity.h"
 #include "core/sdk/structs.h"
+#include "features/grenades/grenade_types.h"
 
 #include <chrono>
 #include <cstdint>
@@ -18,12 +19,14 @@ struct PlayerDeath {
 
 // Immutable frame data shared from the memory thread to rendering/features.
 struct GameSnapshot {
+  std::chrono::steady_clock::time_point publishedAt{};
   uintptr_t clientBase = 0;
   uintptr_t entityList = 0;
   SDK::Matrix4x4 viewMatrix = {};
   std::vector<SDK::Entity> players;
   SDK::Vector3 localPos = {};
   SDK::Vector3 localEyePos = {};
+  bool localEyeValid = false;
   SDK::Vector2 localAngles = {};
   SDK::Vector2 localShootAngle = {};
   SDK::Vector2 localAimPunch = {};
@@ -32,7 +35,9 @@ struct GameSnapshot {
   bool localScoped = false;
   uint32_t localCrosshairHandle = 0;
   uintptr_t localPawn = 0;
+  bool localAlive = false;
   SDK::BombInfo bombInfo = {};
+  Features::Grenade::Telemetry grenades;
   std::string mapName;
   std::string localWeaponName;
   float localWeaponRange = 0.0f;

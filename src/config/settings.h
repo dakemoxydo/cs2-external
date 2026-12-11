@@ -2,6 +2,7 @@
 #include "core/constants.h"
 #include "features/aimbot/aimbot_config.h"
 #include "features/bomb/bomb_config.h"
+#include "features/grenades/grenades_config.h"
 #include "features/chams/chams_config.h"
 #include "features/debug_overlay/debug_overlay_config.h"
 #include "features/esp/esp_config.h"
@@ -10,6 +11,8 @@
 #include "features/triggerbot/triggerbot_config.h"
 #include "features/rcs/rcs_config.h"
 #include "features/sound_esp/sound_esp_config.h"
+#include "features/skins/skins_config.h"
+#include <array>
 #include <mutex>
 #include <shared_mutex>
 #include <utility>
@@ -23,6 +26,14 @@ struct PerformanceConfig {
   bool vsyncEnabled = false;
 };
 
+inline constexpr const char *kSkinWeapons[] = {"AK-47", "M4A1-S", "Glock-18"};
+inline constexpr const char *kSkinFinishes[] = {"Original", "Copper Fade", "Forest Camo", "Arctic Split"};
+
+struct SkinPreviewConfig {
+  int weapon = 0;
+  std::array<int, std::size(kSkinWeapons)> finishes{};
+};
+
 struct GlobalSettings {
   Features::EspConfig esp;
   Features::AimbotConfig aimbot;
@@ -30,10 +41,13 @@ struct GlobalSettings {
   Features::RadarConfig radar;
   Features::MiscConfig misc;
   Features::BombConfig bomb;
+  Features::GrenadesConfig grenades;
   Features::ChamsConfig chams;
   Features::DebugConfig debug;
   Features::RCSConfig rcs;
   Features::SoundEspConfig soundEsp;
+  SkinPreviewConfig skinPreview;
+  Features::SkinsConfig skins;
 
   PerformanceConfig performance; // Added performance settings
 };

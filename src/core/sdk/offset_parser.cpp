@@ -71,6 +71,8 @@ OffsetSet OffsetParser::ParseJson(const std::string& offsetsJson, const std::str
         if (offsetsParsed.contains("client.dll")) {
             const auto& c = offsetsParsed["client.dll"];
             result.dwEntityList = GetVal(c, "dwEntityList");
+            result.dwGameEntitySystem = GetVal(c, "dwGameEntitySystem");
+            result.dwGameEntitySystem_highestEntityIndex = GetVal(c, "dwGameEntitySystem_highestEntityIndex");
             result.dwLocalPlayerPawn = GetVal(c, "dwLocalPlayerPawn");
             result.dwLocalPlayerController = GetVal(c, "dwLocalPlayerController");
             result.dwViewMatrix = GetVal(c, "dwViewMatrix");
@@ -100,8 +102,25 @@ OffsetSet OffsetParser::ParseJson(const std::string& offsetsJson, const std::str
         result.m_iszPlayerName = FindField(clientParsed, controller, "m_iszPlayerName");
         result.m_bIsLocalPlayerController = FindField(clientParsed, {"CBasePlayerController", "CCSPlayerController"}, "m_bIsLocalPlayerController");
         result.m_pClippingWeapon = FindField(clientParsed, playerPawn, "m_pClippingWeapon");
+        result.m_AttributeManager = FindField(clientParsed, {"C_EconEntity"}, "m_AttributeManager");
+        result.m_Item = FindField(clientParsed, {"C_AttributeContainer"}, "m_Item");
+        result.m_iItemDefinitionIndex = FindField(clientParsed, {"C_EconItemView"}, "m_iItemDefinitionIndex");
+        result.m_iItemIDHigh = FindField(clientParsed, {"C_EconItemView"}, "m_iItemIDHigh");
+        result.m_nFallbackPaintKit = FindField(clientParsed, {"C_EconEntity"}, "m_nFallbackPaintKit");
+        result.m_nFallbackSeed = FindField(clientParsed, {"C_EconEntity"}, "m_nFallbackSeed");
+        result.m_flFallbackWear = FindField(clientParsed, {"C_EconEntity"}, "m_flFallbackWear");
+        result.m_nFallbackStatTrak = FindField(clientParsed, {"C_EconEntity"}, "m_nFallbackStatTrak");
+        result.m_pWeaponServices = FindField(clientParsed, {"C_BasePlayerPawn"}, "m_pWeaponServices");
+        result.m_hMyWeapons = FindField(clientParsed, {"CPlayer_WeaponServices"}, "m_hMyWeapons");
+        result.m_hActiveWeapon = FindField(clientParsed, {"CPlayer_WeaponServices"}, "m_hActiveWeapon");
+        result.m_nSubclassID = FindField(clientParsed, baseEntity, "m_nSubclassID");
+        result.m_EconGloves = FindField(clientParsed, playerPawn, "m_EconGloves");
+        result.m_bNeedToReApplyGloves = FindField(clientParsed, playerPawn, "m_bNeedToReApplyGloves");
+        result.m_bInitialized = FindField(clientParsed, {"C_EconItemView"}, "m_bInitialized");
+        result.m_iItemIDLow = FindField(clientParsed, {"C_EconItemView"}, "m_iItemIDLow");
+        result.m_iEntityQuality = FindField(clientParsed, {"C_EconItemView"}, "m_iEntityQuality");
         result.m_vecViewOffset = FindField(clientParsed, playerPawn, "m_vecViewOffset");
-        if (!result.m_vecViewOffset) result.m_vecViewOffset = FindField(clientParsed, {"CBaseModelEntity"}, "m_vecViewOffset");
+        if (!result.m_vecViewOffset) result.m_vecViewOffset = FindField(clientParsed, {"C_BaseModelEntity", "CBaseModelEntity"}, "m_vecViewOffset");
         result.m_flSimulationTime = FindField(clientParsed, baseEntity, "m_flSimulationTime");
         result.m_angEyeAngles = FindField(clientParsed, playerPawn, "m_angEyeAngles");
         result.m_aimPunchAngle = FindField(clientParsed, playerPawn, "m_aimPunchAngle");
@@ -111,8 +130,19 @@ OffsetSet OffsetParser::ParseJson(const std::string& offsetsJson, const std::str
         result.m_angShootAngleHistory = FindField(clientParsed, playerPawn, "m_angShootAngleHistory");
         result.m_flRange = FindField(clientParsed, {"CCSWeaponBaseVData", "CCSWeaponBase"}, "m_flRange");
         result.m_pBulletServices = FindField(clientParsed, playerPawn, "m_pBulletServices");
+        result.m_totalHitsOnServer = FindField(clientParsed, {"CCSPlayer_BulletServices"}, "m_totalHitsOnServer");
         result.m_entitySpottedState = FindField(clientParsed, playerPawn, "m_entitySpottedState");
         result.m_bSpottedByMask = FindField(clientParsed, {"EntitySpottedState_t"}, "m_bSpottedByMask");
+        result.m_pEntity = FindField(clientParsed, {"CEntityInstance"}, "m_pEntity");
+        result.m_designerName = FindField(clientParsed, {"CEntityIdentity"}, "m_designerName");
+        result.m_vecAbsOrigin = FindField(clientParsed, {"CGameSceneNode"}, "m_vecAbsOrigin");
+        result.m_flThrowStrength = FindField(clientParsed, {"C_BaseCSGrenade", "CBaseCSGrenade"}, "m_flThrowStrength");
+        result.m_bPinPulled = FindField(clientParsed, {"C_BaseCSGrenade", "CBaseCSGrenade"}, "m_bPinPulled");
+        result.m_fThrowTime = FindField(clientParsed, {"C_BaseCSGrenade", "CBaseCSGrenade"}, "m_fThrowTime");
+        result.m_flGrenadeSpawnTime = FindField(clientParsed, {"C_BaseCSGrenadeProjectile", "CBaseCSGrenadeProjectile"}, "m_flSpawnTime");
+        result.m_vInitialPosition = FindField(clientParsed, {"C_BaseCSGrenadeProjectile", "CBaseCSGrenadeProjectile"}, "m_vInitialPosition");
+        result.m_bExplodeEffectBegan = FindField(clientParsed, {"C_BaseCSGrenadeProjectile", "CBaseCSGrenadeProjectile"}, "m_bExplodeEffectBegan");
+        result.m_bSmokeEffectSpawned = FindField(clientParsed, {"C_SmokeGrenadeProjectile", "CSmokeGrenadeProjectile"}, "m_bSmokeEffectSpawned");
         result.m_nBombSite = FindField(clientParsed, {"C_PlantedC4"}, "m_nBombSite");
         result.m_bBombTicking = FindField(clientParsed, {"C_PlantedC4"}, "m_bBombTicking");
         result.m_flTimerLength = FindField(clientParsed, {"C_PlantedC4"}, "m_flTimerLength");
@@ -180,6 +210,8 @@ OffsetSet OffsetParser::ParseHpp(const std::string& offsetsHpp, const std::strin
     // Parse offsets.hpp for dw* values
     if (!offsetsHpp.empty()) {
         result.dwEntityList = ParseHppValue(offsetsHpp, "client_dwEntityList");
+        result.dwGameEntitySystem = ParseHppValue(offsetsHpp, "client_dwGameEntitySystem");
+        result.dwGameEntitySystem_highestEntityIndex = ParseHppValue(offsetsHpp, "client_dwGameEntitySystem_highestEntityIndex");
         result.dwLocalPlayerPawn = ParseHppValue(offsetsHpp, "client_dwLocalPlayerPawn");
         result.dwLocalPlayerController = ParseHppValue(offsetsHpp, "client_dwLocalPlayerController");
         result.dwViewMatrix = ParseHppValue(offsetsHpp, "client_dwViewMatrix");
@@ -189,6 +221,24 @@ OffsetSet OffsetParser::ParseHpp(const std::string& offsetsHpp, const std::strin
     }
     // Parse client_dll.hpp for field values
     if (!clientHpp.empty()) {
+        result.m_AttributeManager = ParseHppValue(clientHpp, "C_EconEntity_m_AttributeManager");
+        result.m_Item = ParseHppValue(clientHpp, "C_AttributeContainer_m_Item");
+        result.m_iItemDefinitionIndex = ParseHppValue(clientHpp, "C_EconItemView_m_iItemDefinitionIndex");
+        result.m_iItemIDHigh = ParseHppValue(clientHpp, "C_EconItemView_m_iItemIDHigh");
+        result.m_nFallbackPaintKit = ParseHppValue(clientHpp, "C_EconEntity_m_nFallbackPaintKit");
+        result.m_nFallbackSeed = ParseHppValue(clientHpp, "C_EconEntity_m_nFallbackSeed");
+        result.m_flFallbackWear = ParseHppValue(clientHpp, "C_EconEntity_m_flFallbackWear");
+        result.m_nFallbackStatTrak = ParseHppValue(clientHpp, "C_EconEntity_m_nFallbackStatTrak");
+        result.m_pWeaponServices = ParseHppValue(clientHpp, "C_BasePlayerPawn_m_pWeaponServices");
+        result.m_hMyWeapons = ParseHppValue(clientHpp, "CPlayer_WeaponServices_m_hMyWeapons");
+        result.m_hActiveWeapon = ParseHppValue(clientHpp, "CPlayer_WeaponServices_m_hActiveWeapon");
+        result.m_nSubclassID = ParseHppValue(clientHpp, "C_BaseEntity_m_nSubclassID");
+        result.m_EconGloves = ParseHppValue(clientHpp, "C_CSPlayerPawn_m_EconGloves");
+        result.m_bNeedToReApplyGloves = ParseHppValue(clientHpp, "C_CSPlayerPawn_m_bNeedToReApplyGloves");
+        result.m_bInitialized = ParseHppValue(clientHpp, "C_EconItemView_m_bInitialized");
+        result.m_iItemIDLow = ParseHppValue(clientHpp, "C_EconItemView_m_iItemIDLow");
+        result.m_iEntityQuality = ParseHppValue(clientHpp, "C_EconItemView_m_iEntityQuality");
+        if (!result.m_nSubclassID) result.m_nSubclassID = ParseHppValue(clientHpp, "CBaseEntity_m_nSubclassID");
         result.m_fFlags = ParseHppValue(clientHpp, "CCSPlayerPawn_m_fFlags");
         if (result.m_fFlags == 0) result.m_fFlags = ParseHppValue(clientHpp, "CBaseEntity_m_fFlags");
         result.m_vecVelocity = ParseHppValue(clientHpp, "CCSPlayerPawn_m_vecVelocity");
@@ -206,6 +256,7 @@ OffsetSet OffsetParser::ParseHpp(const std::string& offsetsHpp, const std::strin
         result.m_bIsLocalPlayerController = ParseHppValue(clientHpp, "CBasePlayerController_m_bIsLocalPlayerController");
         result.m_pClippingWeapon = ParseHppValue(clientHpp, "CCSPlayerPawn_m_pClippingWeapon");
         result.m_vecViewOffset = ParseHppValue(clientHpp, "CCSPlayerPawn_m_vecViewOffset");
+        if (result.m_vecViewOffset == 0) result.m_vecViewOffset = ParseHppValue(clientHpp, "C_BaseModelEntity_m_vecViewOffset");
         if (result.m_vecViewOffset == 0) result.m_vecViewOffset = ParseHppValue(clientHpp, "CBaseModelEntity_m_vecViewOffset");
         result.m_flSimulationTime = ParseHppValue(clientHpp, "C_BaseEntity_m_flSimulationTime");
         if (result.m_flSimulationTime == 0) result.m_flSimulationTime = ParseHppValue(clientHpp, "CBaseEntity_m_flSimulationTime");
@@ -218,9 +269,21 @@ OffsetSet OffsetParser::ParseHpp(const std::string& offsetsHpp, const std::strin
         result.m_flRange = ParseHppValue(clientHpp, "CCSWeaponBaseVData_m_flRange");
         if (result.m_flRange == 0) result.m_flRange = ParseHppValue(clientHpp, "CCSWeaponBase_m_flRange");
         result.m_pBulletServices = ParseHppValue(clientHpp, "CCSPlayerPawn_m_pBulletServices");
+        if (result.m_pBulletServices == 0) result.m_pBulletServices = ParseHppValue(clientHpp, "C_CSPlayerPawn_m_pBulletServices");
+        result.m_totalHitsOnServer = ParseHppValue(clientHpp, "CCSPlayer_BulletServices_m_totalHitsOnServer");
         result.m_entitySpottedState = ParseHppValue(clientHpp, "C_CSPlayerPawn_m_entitySpottedState");
         if (result.m_entitySpottedState == 0) result.m_entitySpottedState = ParseHppValue(clientHpp, "CCSPlayerPawn_m_entitySpottedState");
         result.m_bSpottedByMask = ParseHppValue(clientHpp, "EntitySpottedState_t_m_bSpottedByMask");
+        result.m_pEntity = ParseHppValue(clientHpp, "CEntityInstance_m_pEntity");
+        result.m_designerName = ParseHppValue(clientHpp, "CEntityIdentity_m_designerName");
+        result.m_vecAbsOrigin = ParseHppValue(clientHpp, "CGameSceneNode_m_vecAbsOrigin");
+        result.m_flThrowStrength = ParseHppValue(clientHpp, "C_BaseCSGrenade_m_flThrowStrength");
+        result.m_bPinPulled = ParseHppValue(clientHpp, "C_BaseCSGrenade_m_bPinPulled");
+        result.m_fThrowTime = ParseHppValue(clientHpp, "C_BaseCSGrenade_m_fThrowTime");
+        result.m_flGrenadeSpawnTime = ParseHppValue(clientHpp, "C_BaseCSGrenadeProjectile_m_flSpawnTime");
+        result.m_vInitialPosition = ParseHppValue(clientHpp, "C_BaseCSGrenadeProjectile_m_vInitialPosition");
+        result.m_bExplodeEffectBegan = ParseHppValue(clientHpp, "C_BaseCSGrenadeProjectile_m_bExplodeEffectBegan");
+        result.m_bSmokeEffectSpawned = ParseHppValue(clientHpp, "C_SmokeGrenadeProjectile_m_bSmokeEffectSpawned");
         result.m_nBombSite = ParseHppValue(clientHpp, "C_PlantedC4_m_nBombSite");
         result.m_bBombTicking = ParseHppValue(clientHpp, "C_PlantedC4_m_bBombTicking");
         result.m_flTimerLength = ParseHppValue(clientHpp, "C_PlantedC4_m_flTimerLength");

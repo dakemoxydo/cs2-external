@@ -59,6 +59,20 @@ int main(int argc, char **argv) {
     if (blocked.Select(Theme::Dark) || !blocked.SaveFailed() ||
         blocked.Selected() != Theme::Blue) return 10;
 
+    for (const char *text : {"Gold\r\n", "Gold\n", "\xEF\xBB\xBF" "Gold\r\n"}) {
+        std::ofstream(files.theme, std::ios::binary) << text;
+        if (AppearancePreferences(files.theme).Selected() != Theme::Gold) return 11;
+    }
+    for (const char *text : {"Gold\nDark", "Gold\n\n", "Gold extra", ""}) {
+        std::ofstream(files.theme, std::ios::binary) << text;
+        if (AppearancePreferences(files.theme).Selected() != Theme::Blue) return 12;
+    }
+    if (recovered.Select(Theme::Count) || !recovered.SaveFailed()) return 13;
+    std::ofstream(files.theme, std::ios::binary) << "Dark";
+    recovered.ImportLegacyTheme(Theme::Gold);
+    if (recovered.Selected() != Theme::Dark || recovered.SaveFailed()) return 14;
+    blocked.ImportLegacyTheme(Theme::Gold);
+    if (!blocked.SaveFailed()) return 15;
     std::puts("Theme sharing, persistence, legacy import and write failure passed.");
     return 0;
 }

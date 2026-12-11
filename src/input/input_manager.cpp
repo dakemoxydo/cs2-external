@@ -7,18 +7,23 @@ bool InputManager::prevKeyStates[256] = {};
 bool InputManager::polledKeys[256] = {};
 
 namespace {
+HWND mouseTarget = nullptr;
+bool syntheticLeftDown = false;
+
 bool IsValidVirtualKey(int virtualKey) {
-  return virtualKey >= 0 && virtualKey < 256;
+  return virtualKey > 0 && virtualKey < 256;
 }
 }
 
 void InputManager::Poll() {
+  if (!CanSendMouse()) ReleaseMouse();
   // Polling all 256 keys via GetAsyncKeyState every frame costs hundreds of
   // syscalls per second; almost all are for keys nothing reads. Instead each
   // key's state is fetched lazily on first access in a frame, and only the
   // keys that were actually accessed get their previous state carried over.
   std::memcpy(prevKeyStates, keyStates, sizeof(prevKeyStates));
-  std::memset(keyStates, 0, sizeof(keyStates));
+  // Keep the last observed state for keys skipped this frame. Clearing it
+  // would turn a held key into a new press when a consumer resumes polling.
   std::memset(polledKeys, 0, sizeof(polledKeys));
 }
 
@@ -75,19 +80,39 @@ bool InputManager::SendEscapeToForeground(HWND window) {
   return sent != 0;
 }
 
-void InputManager::SendMouseDelta(int dx, int dy) {
+void InputManager::SetMouseTarget(HWND window) {
+  if (mouseTarget != window) ReleaseMouse();
+  mouseTarget = window;
+}
+
+bool InputManager::CanSendMouse() {
+  return mouseTarget && IsWindow(mouseTarget) && !IsIconic(mouseTarget) &&
+         GetForegroundWindow() == mouseTarget;
+}
+
+void InputManager::ReleaseMouse() {
+  if (syntheticLeftDown) SendMouseClick(false);
+}
+
+bool InputManager::SendMouseDelta(int dx, int dy) {
+  if (!CanSendMouse()) return false;
   INPUT inp = {};
   inp.type = INPUT_MOUSE;
   inp.mi.dx = dx;
   inp.mi.dy = dy;
   inp.mi.dwFlags = MOUSEEVENTF_MOVE;
-  SendInput(1, &inp, sizeof(INPUT));
+  return SendInput(1, &inp, sizeof(INPUT)) == 1;
 }
 
-void InputManager::SendMouseClick(bool down) {
+bool InputManager::SendMouseClick(bool down) {
+  // Release only our own press, even if focus has moved since it was sent.
+  if (down && !CanSendMouse()) return false;
+  if (down == syntheticLeftDown) return true;
   INPUT inp = {};
   inp.type = INPUT_MOUSE;
   inp.mi.dwFlags = down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP;
-  SendInput(1, &inp, sizeof(INPUT));
+  if (SendInput(1, &inp, sizeof(INPUT)) != 1) return false;
+  syntheticLeftDown = down;
+  return true;
 }
 } // namespace Input

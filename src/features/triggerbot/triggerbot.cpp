@@ -33,6 +33,7 @@ void Triggerbot::ResetState() {
   state_ = State::Idle;
   timer_ = {};
   delayMs_ = 0;
+  targetPawn_ = 0;
 }
 
 void Triggerbot::OnDisable() { ResetState(); }
@@ -49,11 +50,9 @@ void Triggerbot::Update(const FeatureFrame &frame) {
     s = {TB.enabled, TB.teamCheck, TB.hotkey, TB.delayMin, TB.delayMax};
   }
 
-  if (!s.enabled) { ResetState(); return; }
-  if (Render::Menu::IsOpen()) { ResetState(); return; }
-
-  bool keyHeld = Input::InputManager::IsKeyDown(s.hotkey);
-  if (!keyHeld) { ResetState(); return; }
+  const bool allowed = s.enabled && !Render::Menu::IsOpen() &&
+      Input::InputManager::CanSendMouse() && Input::InputManager::IsKeyDown(s.hotkey);
+  if (!inputActivity_.Continue(frame.game, allowed)) { ResetState(); return; }
 
   const auto &snapshot = frame.game;
   uint32_t crossHairHandle = snapshot.localCrosshairHandle;
@@ -67,10 +66,15 @@ void Triggerbot::Update(const FeatureFrame &frame) {
     }
   }
 
+  // A delay observed on one player must not carry over to another player.
+  if ((state_ == State::TargetFound || state_ == State::Waiting) &&
+      (!onEnemy || targetPawn_ != crossHairHandle)) ResetState();
+
   switch (state_) {
   case State::Idle:
     if (onEnemy) {
       delayMs_ = RandRange(s.delayMin, s.delayMax);
+      targetPawn_ = crossHairHandle;
       timer_ = NowMs();
       state_ = State::TargetFound;
     }
@@ -82,20 +86,21 @@ void Triggerbot::Update(const FeatureFrame &frame) {
   case State::Waiting:
     if (!onEnemy) { ResetState(); break; }
     if (ElapsedMs(timer_) >= delayMs_) {
-      Input::InputManager::SendMouseClick(true);
+      if (!Input::InputManager::SendMouseClick(true)) { ResetState(); break; }
       timer_ = NowMs();
       state_ = State::Shooting;
     }
     break;
   case State::Shooting:
     if (ElapsedMs(timer_) >= 25) {
-      Input::InputManager::SendMouseClick(false);
+      if (!Input::InputManager::SendMouseClick(false)) break;
       timer_ = NowMs();
+      delayMs_ = RandRange(80, 200);
       state_ = State::Cooldown;
     }
     break;
   case State::Cooldown:
-    if (ElapsedMs(timer_) >= RandRange(80, 200)) { ResetState(); }
+    if (ElapsedMs(timer_) >= delayMs_) { ResetState(); }
     break;
   }
 }

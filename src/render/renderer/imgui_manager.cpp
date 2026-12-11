@@ -2,6 +2,7 @@
 #include "../overlay/overlay.h"
 #include "../menu/menu_theme.h"
 #include "../menu/player_preview.h"
+#include "../menu/cosmetic_images.h"
 #include "renderer.h"
 #include "backends/imgui_impl_dx11.h"
 #include "backends/imgui_impl_win32.h"
@@ -122,6 +123,7 @@ void ImGuiManager::Shutdown() {
   }
 
   ReleasePlayerPreviewResources();
+  ReleaseCosmeticImages();
   s_fpsBadge.reset();
   s_menuBackground = {};
   if (s_dx11Initialized) ImGui_ImplDX11_Shutdown();

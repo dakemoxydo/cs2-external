@@ -1,5 +1,6 @@
 #include "core/application/application.h"
 #include "features/chams/chams.h"
+#include "render/menu/player_preview.h"
 #include <cstdio>
 #include <iostream>
 #include <string_view>
@@ -7,6 +8,9 @@
 int wmain(int argc, wchar_t **argv) {
     if (argc == 2 && std::wstring_view(argv[1]) == L"--self-test-chams-maps") {
         return Features::Chams::TestMapOcclusion() ? 0 : 1;
+    }
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--self-test-skins") {
+        return Render::TestSkinPreview() ? 0 : 1;
     }
     HANDLE stopEvent = nullptr;
     Genesis::OverlayPhaseChannel phases;

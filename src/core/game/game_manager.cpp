@@ -1,6 +1,8 @@
 #include "core/constants.h"
 #include "game_manager.h"
 #include "player_death_tracker.h"
+#include "server_hit_tracker.h"
+#include "grenade_reader.h"
 #include "visibility_manager.h"
 #include "../memory/memory_manager.h"
 #include "../process/module.h"
@@ -55,6 +57,9 @@ constexpr float kMaxPlausibleBoneDistance = 512.0f;
 
 using TelemetryClock = std::chrono::steady_clock;
 
+GrenadeReader s_grenadeReader;
+Features::Grenade::Telemetry s_grenadeTelemetry;
+std::string s_grenadeMapName;
 uintptr_t s_pawnListCache[LIST_CHUNKS] = {};
 std::unordered_map<uint32_t, std::string> s_nameCache;
 std::unordered_map<uintptr_t, SDK::Vector3> s_prevPositions;
@@ -88,6 +93,8 @@ struct MovementEventState {
 uint64_t s_nextTelemetryId = 1;
 uintptr_t s_telemetryLocalPawn = 0;
 int s_prevLocalShotsFired = 0;
+std::optional<int32_t> s_localServerHitCount;
+ServerHitTracker s_serverHits;
 std::unordered_set<uint64_t> s_seenImpactKeys;
 std::deque<std::pair<uint64_t, float>> s_seenImpactHistory;
 std::deque<PendingShot> s_pendingShots;
@@ -376,6 +383,7 @@ SDK::Vector3 BuildApproxHitPosition(const SDK::Entity &player) {
 void ResetTelemetryState() {
   s_telemetryLocalPawn = 0;
   s_prevLocalShotsFired = 0;
+  s_serverHits = {};
   s_seenImpactKeys.clear();
   s_seenImpactHistory.clear();
   s_pendingShots.clear();
@@ -428,6 +436,7 @@ std::atomic<bool> GameManager::s_readBones{false};
 std::atomic<bool> GameManager::s_readSkeleton{false};
 std::atomic<bool> GameManager::s_readChams{false};
 std::atomic<bool> GameManager::s_readWeapons{false};
+std::atomic<bool> GameManager::s_readGrenades{false};
 std::atomic<float> GameManager::s_interpolationFactor{0.5f};
 std::atomic<int> GameManager::s_screenWidth{1920};
 std::atomic<int> GameManager::s_screenHeight{1080};
@@ -438,6 +447,7 @@ SDK::Matrix4x4 GameManager::viewMatrix = {};
 std::vector<SDK::Entity> GameManager::players;
 SDK::Vector3 GameManager::localPos = {};
 SDK::Vector3 GameManager::localEyePos = {};
+bool GameManager::localEyeValid = false;
 SDK::Vector2 GameManager::localAngles = {};
 SDK::Vector2 GameManager::localShootAngle = {};
 SDK::Vector2 GameManager::localAimPunch = {};
@@ -446,6 +456,7 @@ int GameManager::localTeam = 0;
 bool GameManager::localScoped = false;
 uint32_t GameManager::localCrosshairHandle = 0;
 uintptr_t GameManager::localPawn = 0;
+bool GameManager::localAlive = false;
 uintptr_t GameManager::entityList = 0;
 SDK::BombInfo GameManager::bombInfo = {};
 std::string GameManager::localWeaponName;
@@ -512,6 +523,18 @@ void GameManager::Update() {
   DecrementInvalidSlotCache();
   RebuildPlayers(context, localSlot, offsets);
   UpdateCombatTelemetry();
+  if (s_grenadeMapName != s_currentMapName) {
+    s_grenadeReader.Reset();
+    s_grenadeMapName = s_currentMapName;
+  }
+  if (s_readGrenades.load(std::memory_order_relaxed)) {
+    s_grenadeTelemetry = s_grenadeReader.Read(clientBase, entityList, localPawn, offsets,
+        [](uintptr_t address, void *data, size_t size) { return MemoryManager::ReadRaw(address, data, size); },
+        std::chrono::steady_clock::now());
+  } else {
+    s_grenadeReader.Reset();
+    s_grenadeTelemetry = {};
+  }
 
   std::unordered_set<uintptr_t> &activeAddresses = s_activeAddressScratch;
   std::unordered_set<uint32_t> &activeHandles = s_activeHandleScratch;
@@ -549,6 +572,9 @@ void GameManager::Update() {
 }
 
 void GameManager::ClearFrameState(bool clearClientBase) {
+  s_grenadeReader.Reset();
+  s_grenadeTelemetry = {};
+  s_grenadeMapName.clear();
   viewMatrix = {};
   players.clear();
   s_playerDeaths = {};
@@ -578,6 +604,7 @@ void GameManager::ClearFrameState(bool clearClientBase) {
 void GameManager::ResetLocalState() {
   localPos = {};
   localEyePos = {};
+  localEyeValid = false;
   localAngles = {};
   localShootAngle = {};
   localAimPunch = {};
@@ -586,9 +613,11 @@ void GameManager::ResetLocalState() {
   localScoped = false;
   localCrosshairHandle = 0;
   localPawn = 0;
+  localAlive = false;
   localWeaponName.clear();
   localWeaponRange = 0.0f;
   localBulletImpacts.clear();
+  s_localServerHitCount.reset();
 }
 
 void GameManager::UpdateLocalState(const SDK::CPlayerPawn &currentLocalPlayer,
@@ -598,8 +627,13 @@ void GameManager::UpdateLocalState(const SDK::CPlayerPawn &currentLocalPlayer,
     return;
   }
 
+  const int health = currentLocalPlayer.GetHealth();
+  localAlive = health > 0 && health <= 100;
+
   localPos = currentLocalPlayer.GetOldOrigin();
-  localEyePos = currentLocalPlayer.GetCameraPos();
+  const auto eye=currentLocalPlayer.GetCameraPos();
+  localEyeValid=eye.has_value();
+  localEyePos=eye.value_or(SDK::Vector3{});
   localTeam = currentLocalPlayer.GetTeam();
   localAngles = currentLocalPlayer.GetEyeAngles();
   localShootAngle = currentLocalPlayer.GetShootAngle();
@@ -609,6 +643,7 @@ void GameManager::UpdateLocalState(const SDK::CPlayerPawn &currentLocalPlayer,
   localCrosshairHandle = currentLocalPlayer.GetCrosshairEntityHandle();
   localWeaponRange = currentLocalPlayer.GetWeaponRange();
   localBulletImpacts = currentLocalPlayer.GetBulletImpacts();
+  s_localServerHitCount = currentLocalPlayer.GetServerHitCount();
 
   if (offsets.m_pClippingWeapon == 0) {
     return;
@@ -712,8 +747,14 @@ void GameManager::UpdateCombatTelemetry() {
   const float now = frameTimeSeconds;
   PruneSeenImpacts(now);
 
+  if (s_serverHits.Observe(localPawn, s_localServerHitCount)) {
+    // The total confirms a local hit without identifying its victim or shot.
+    s_recentHitEvents.push_back({.id = NextTelemetryId(), .timeSeconds = now,
+                                 .confirmedByServer = true});
+  }
+
   const int newShots = std::max(0, localShotsFired - s_prevLocalShotsFired);
-  if (newShots > 0) {
+  if (newShots > 0 && localEyeValid) {
     const SDK::Vector2 shootAngles =
         ChooseTracerAngles(localAngles, localShootAngle);
 
@@ -743,6 +784,7 @@ void GameManager::UpdateCombatTelemetry() {
   s_prevLocalShotsFired = localShotsFired;
 
   for (const auto &impact : localBulletImpacts) {
+    if (!localEyeValid) break;
     if (impact.position.x == 0.0f && impact.position.y == 0.0f &&
         impact.position.z == 0.0f) {
       continue;
@@ -1269,6 +1311,7 @@ void GameManager::RebuildPlayers(const FrameContext &context, int localSlot,
           }
 
           entity.bonePositions.assign(positions.begin(), positions.end());
+          entity.aimPoints=Features::ChamsPose::ResolveSkeleton(positions,entity.position);
           if (readVisualPose) {
             entity.boneTransforms.assign(visibleBones.begin(), visibleBones.begin() + boneCount);
           }
@@ -1296,6 +1339,7 @@ void GameManager::PublishFrameState() {
   snapshot.players = std::move(players);
   snapshot.localPos = localPos;
   snapshot.localEyePos = localEyePos;
+  snapshot.localEyeValid = localEyeValid;
   snapshot.localAngles = localAngles;
   snapshot.localShootAngle = localShootAngle;
   snapshot.localAimPunch = localAimPunch;
@@ -1304,8 +1348,10 @@ void GameManager::PublishFrameState() {
   snapshot.localScoped = localScoped;
   snapshot.localCrosshairHandle = localCrosshairHandle;
   snapshot.localPawn = localPawn;
+  snapshot.localAlive = localAlive;
   snapshot.bombInfo = bombInfo;
   snapshot.mapName = s_currentMapName;
+  snapshot.grenades = std::move(s_grenadeTelemetry);
   snapshot.localWeaponName = localWeaponName;
   snapshot.localWeaponRange = localWeaponRange;
   snapshot.localBulletImpacts = localBulletImpacts;
@@ -1334,6 +1380,10 @@ void GameManager::EnableChamsRead(bool enable) {
 
 void GameManager::EnableWeaponRead(bool enable) {
   s_readWeapons.store(enable, std::memory_order_relaxed);
+}
+
+void GameManager::EnableGrenadeRead(bool enable) {
+  s_readGrenades.store(enable, std::memory_order_relaxed);
 }
 
 void GameManager::SetInterpolationFactor(float factor) {

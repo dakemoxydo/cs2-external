@@ -25,7 +25,11 @@ std::optional<Theme> ReadTheme(const std::filesystem::path &path) {
     const bool read = ReadFile(file, name, sizeof(name), &count, nullptr) != FALSE;
     CloseHandle(file);
     if (!read) return std::nullopt;
-    const auto found = std::ranges::find(kNames, std::string_view(name, count));
+    std::string_view text(name, count);
+    if (text.starts_with("\xEF\xBB\xBF")) text.remove_prefix(3);
+    if (text.ends_with("\r\n")) text.remove_suffix(2);
+    else if (text.ends_with('\n')) text.remove_suffix(1);
+    const auto found = std::ranges::find(kNames, text);
     if (found == kNames.end()) return std::nullopt;
     return static_cast<Theme>(found - kNames.begin());
 }
@@ -111,11 +115,17 @@ bool AppearancePreferences::Poll(Clock::time_point now) {
 void AppearancePreferences::ImportLegacyTheme(Theme theme) {
     if (const auto saved = ReadTheme(file_)) {
         selected_ = *saved;
-    } else if (theme != Theme::Blue && WriteTheme(file_, theme, false)) {
+    } else if (theme == Theme::Blue) {
+        return;
+    } else if (WriteTheme(file_, theme, false)) {
         selected_ = theme;
     } else if (const auto concurrent = ReadTheme(file_)) {
         selected_ = *concurrent;
+    } else {
+        saveFailed_ = true;
+        return;
     }
+    saveFailed_ = false;
 }
 
 AppearancePreferences &SharedAppearance() {

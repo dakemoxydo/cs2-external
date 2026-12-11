@@ -50,6 +50,7 @@ struct HitEvent {
   int oldHealth = 0;
   int newHealth = 0;
   float timeSeconds = 0.0f;
+  bool confirmedByServer = false;
 };
 
 enum class MovementAudioType : int {

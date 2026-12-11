@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include <array>
+#include <optional>
 
 // Bone indices (from reference)
 enum BoneIndex : int {
@@ -60,6 +62,8 @@ struct Entity {
   // Bone positions (world space), indexed by BoneIndex enum
   std::vector<Vector3> bonePositions; // size 30 when valid
   std::vector<BoneTransform> boneTransforms; // raw world pose in the same slot order
+  // Semantic body joints resolved from the observed rig, independent of raw slot order.
+  std::array<std::optional<Vector3>, BONE_COUNT> aimPoints{};
   // Read-only visibility signal from EntitySpottedState_t::m_bSpottedByMask.
   bool isSpotted = false;
 

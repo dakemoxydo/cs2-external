@@ -2,6 +2,20 @@
 
 This file is the source of truth for the current project layout, runtime model, config rules, render pipeline, and feature boundaries.
 
+Updated 2026-12-12. For a method-by-method continuation reference and current
+validation state, read [Development](docs/DEVELOPMENT.md),
+[Handoff](docs/HANDOFF.md) and the [documentation index](docs/README.md).
+The tree below is a condensed ownership map, not an exhaustive generated listing;
+use `rg --files src` for the live file inventory.
+
+Current scope: the telemetry path reads the game process. The optional `Skins`
+feature owns separate mutation handles and one bounded SDL main-thread operation
+for its enabled knife/finish/agent/glove mode. The scalar writer is retained as a
+tested utility; it is not the selected native-profile fallback. The project is
+not globally read-only.
+See [the current skinchanger record](docs/skins-main-thread-2000952.md); a build or local ABI
+fixture does not establish game-build compatibility or correct animations.
+
 Update this file whenever any of the following change:
 - folder ownership or subsystem boundaries
 - startup or shutdown flow
@@ -18,6 +32,8 @@ cs2overlay/
 |-- CMakeLists.txt
 |-- Structure.md
 |-- README.md
+|-- docs/
+|   `-- butterfly.md
 |-- build.bat
 |-- .editorconfig
 |-- .gitignore
@@ -27,12 +43,17 @@ cs2overlay/
 |   |   |-- tm_phoenix.glb
 |   |   |-- ctm_sas.glb
 |   |   `-- agent variants...
+|   |-- launcher/
+|   |   `-- bluebackground.jpg
+|   |-- skin_preview/
+|   |   `-- ak47.glb, m4a1s.glb, glock.glb (optional legacy previews)
 |   `-- maps/
 |       |-- de_mirage_physics.glb
 |       `-- <mapname>_physics.glb...
 |-- build/
 |   `-- Release/
 |       |-- cs2overlay.exe
+|       |-- GenesisLauncher.exe
 |       |-- cs2overlay.log
 |       |-- imgui.ini
 |       |-- cache_offsets/
@@ -42,14 +63,34 @@ cs2overlay/
 |-- external/
 |   `-- imgui/
 |-- scripts/
+|   |-- import_skin_previews.py
+|   |-- inspect_skin_schema.py
+|   |-- inspect_cosmetic_calls.py
 |   `-- mutate_signature.ps1
 |-- tests/
 |   |-- CMakeLists.txt
+|   |-- appearance_tests.cpp
+|   |-- active_weapon_tests.cpp
+|   |-- weapon_inventory_tests.cpp
+|   |-- skin_schema_inspector_tests.py
+|   |-- skin_call_program_tests.cpp
+|   |-- chams_pose_tests.cpp
 |   |-- frame_presentation_tests.cpp
 |   |-- game_state_store_tests.cpp
-|   `-- offset_parser_tests.cpp
+|   |-- knife_model_tests.cpp
+|   |-- launcher_session_tests.cpp
+|   |-- offset_parser_tests.cpp
+|   |-- skin_patch_tests.cpp
+|   `-- skins_config_tests.cpp
 `-- src/
     |-- main.cpp
+    |-- launcher/
+    |   |-- main.cpp
+    |   |-- session.cpp/.h
+    |   `-- chrome.h
+    |-- ui/
+    |   |-- appearance.cpp/.h
+    |   `-- glass.cpp/.h
     |-- config/
     |   |-- config_manager.cpp
     |   |-- config_manager.h
@@ -67,11 +108,20 @@ cs2overlay/
     |   |   |-- game_snapshot.h
     |   |   |-- game_state_store.cpp
     |   |   |-- game_state_store.h
+    |   |   |-- grenade_reader.cpp/.h
+    |   |   |-- local_geometry.h
+    |   |   |-- player_death_tracker.h
+    |   |   |-- server_hit_tracker.h
     |   |   |-- visibility_manager.cpp
     |   |   `-- visibility_manager.h
     |   |-- math/
     |   |   |-- math.cpp
     |   |   `-- math.h
+    |   |-- world/
+    |   |   |-- map_geometry.cpp/.h
+    |   |   |-- collision_world.cpp/.h
+    |   |   |-- collision_map.cpp/.h
+    |   |   `-- vector_math.h
     |   |-- memory/
     |   |   |-- memory_manager.h
     |   |   |-- pattern_scanner.cpp
@@ -117,6 +167,8 @@ cs2overlay/
     |   |-- chams/
     |   |   |-- chams.cpp
     |   |   |-- chams.h
+    |   |   |-- chams_pose.cpp/.h
+    |   |   |-- chams_shaders.h
     |   |   `-- chams_config.h
     |   |-- debug_overlay/
     |   |   |-- debug_overlay.cpp
@@ -125,7 +177,15 @@ cs2overlay/
     |   |-- esp/
     |   |   |-- esp.cpp
     |   |   |-- esp.h
+    |   |   |-- bullet_effects.cpp/.h
+    |   |   |-- bullet_tracers.cpp/.h
     |   |   `-- esp_config.h
+    |   |-- grenades/
+    |   |   |-- grenades.cpp/.h
+    |   |   |-- grenades_config.h
+    |   |   |-- grenade_types.h
+    |   |   |-- prediction.cpp/.h
+    |   |   `-- preview_history.h
     |   |-- misc/
     |   |   |-- misc.cpp
     |   |   |-- misc.h
@@ -142,6 +202,17 @@ cs2overlay/
     |   |   |-- sound_esp.cpp
     |   |   |-- sound_esp.h
     |   |   `-- sound_esp_config.h
+    |   |-- skins/
+    |   |   |-- skins.cpp/.h
+    |   |   |-- skins_config.h
+    |   |   |-- skin_patch.cpp/.h
+    |   |   |-- active_weapon.cpp/.h
+    |   |   |-- weapon_inventory.cpp/.h
+    |   |   |-- skin_call_program.cpp/.h
+    |   |   |-- skin_image.cpp/.h
+    |   |   |-- knife_inventory.cpp/.h
+    |   |   |-- knife_model.cpp/.h
+    |   |   `-- knife_model_program.cpp/.h
     |   `-- triggerbot/
     |       |-- triggerbot.cpp
     |       |-- triggerbot.h
@@ -151,6 +222,7 @@ cs2overlay/
     |   |-- input_manager.h
     |   `-- keybinds.h
     |-- render/
+    |   |-- model_preview.cpp/.h
     |   |-- draw/
     |   |   |-- draw_list.cpp
     |   |   `-- draw_list.h
@@ -159,12 +231,14 @@ cs2overlay/
     |   |   |-- menu.h
     |   |   |-- menu_theme.cpp
     |   |   |-- menu_theme.h
+    |   |   |-- player_preview.cpp/.h
     |   |   |-- tab_legit.cpp
     |   |   |-- tab_legit.h
     |   |   |-- tab_misc.cpp
     |   |   |-- tab_misc.h
     |   |   |-- tab_settings.cpp
     |   |   |-- tab_settings.h
+    |   |   |-- tab_skins.cpp/.h
     |   |   |-- tab_visuals.cpp
     |   |   |-- tab_visuals.h
     |   |   |-- tab_world.cpp
@@ -188,11 +262,15 @@ cs2overlay/
 
 ## 2. Entry Points
 
-There is one executable boot path:
-- `src/main.cpp` constructs `Core::Application`.
+There are two executables:
+
+- `GenesisLauncher.exe` starts at `src/launcher/main.cpp` and uses
+  `src/launcher/session.cpp` to manage the overlay process through a Job Object.
+- `cs2overlay.exe` starts at `src/main.cpp`, which constructs `Core::Application`.
 - `src/core/application/application.cpp` owns initialization and runtime loops.
 
-The single path must keep these responsibilities aligned:
+Direct launch and launcher-managed launch share the same overlay startup path.
+That path must keep these responsibilities aligned:
 - stealth setup
 - offset update startup behavior
 - process attach and detach
@@ -205,7 +283,11 @@ Do not add a second startup path without documenting ownership and shutdown sema
 
 ## 3. Runtime Model
 
-The runtime is split into two long-lived threads.
+The overlay has a render loop and a memory thread, plus separately owned offset
+jobs and map-loading/BVH workers. Optional cosmetic modes share a single pending
+operation: a scheduler dispatches a fixed callback through SDL to the game main
+thread. That mutation path is not a telemetry producer. See
+[the cosmetic execution contract](docs/skin-methods.md).
 
 ### Render Thread
 
@@ -228,7 +310,13 @@ Rules:
 - synthetic mouse input and key state queries stay here
 - feature `Update(frame)` is render-thread logic
 - feature `Update(frame)` and `Render(frame, drawList)` consume the same
-  `FeatureFrame`; features must not reload game or config state independently
+  `FeatureFrame`; ordinary render features must not reload mutable game or
+  config state independently
+- `Skins` is a scoped exception: its mutation operations acquire a current
+  immutable offset set and re-read live transaction preconditions through
+  their own bound handles; those values are not published as game snapshots
+- Butterfly completion is polled without waiting on the render thread; the
+  status describes a returned model call, not observed rendering in CS2
 - frame pacing uses `Core::FramePacer` (`core/utils/frame_pacer.h`):
   high-resolution waitable timer plus 1ms system timer resolution; frames that
   overrun their budget yield instead of sleeping an extra scheduler tick
@@ -259,9 +347,10 @@ Responsibilities:
   thread)
 
 Rules:
-- raw memory traversal belongs here
-- process access is read-only; runtime code must not allocate or execute memory
-  in the target process
+- telemetry memory traversal belongs here and uses the read attachment
+- optional cosmetic writes and model-call allocations belong to the separate
+  `Skins` lifecycle; do not extend the general `MemoryManager` read interface
+  into a shared write or execution backend
 - if process or offsets become invalid, publish empty state instead of leaving stale state alive
 - `Application::~Application()` is the final ownership boundary and must call
   the idempotent shutdown path even when `Run()` was never entered
@@ -278,10 +367,12 @@ Current snapshot contents include:
 - `viewMatrix`
 - `players`
 - local player spatial state
+- explicit `localEyeValid`; unavailable eyes never become pawn-origin aiming data
 - local angles, shoot angle, and aim punch
 - local shots fired
 - local team, scope state, crosshair, and pawn
 - bomb info
+- current `mapName` and independent `grenades` capture/completeness metadata
 - local weapon name and range
 - raw bullet impacts
 - `frameTimeSeconds`
@@ -290,13 +381,16 @@ Current snapshot contents include:
   - `bulletTraceEvents`
   - `hitEvents`
 - `movementAudioEvents`
-- per-entity `boneTransforms` (up to `SDK::MAX_GAME_BONES`) when bone reading is enabled
+- per-entity raw `boneTransforms` (up to `SDK::kWorldModelPoseSize`)
+- per-entity semantic optional `aimPoints`, resolved independently of raw slot order
 
 Rules:
 - never add a new render-visible gameplay field as a hidden global if it belongs in the frame snapshot
 - render-side code must consume snapshots or thin getters over snapshots
 - do not return mutable references to internal vectors
-- render features must not call `MemoryManager` directly; expensive game reads belong to the memory thread
+- ordinary render features must not call `MemoryManager` directly; expensive
+  telemetry reads belong to the memory thread. `Skins` owns only the live
+  reads required to validate its bounded mutation transaction
 - public render-side `GameManager` getters must never resolve handles or read live
   process memory; publish required values in `GameSnapshot` instead
 
@@ -314,6 +408,10 @@ Consumed by:
 - `ESP` bullet tracers
 - `ESP` hitmarker
 - `Sound ESP`
+
+The hitmarker updates when the local pawn's server hit counter increases.
+The counter cannot identify a victim or an individual shot. Target-health
+correlation still supplies estimated hit styling for tracers.
 
 Rules:
 - new combat-visual features should prefer telemetry events over ad-hoc render-thread heuristics
@@ -337,6 +435,12 @@ Current behavior:
 - configs live under `build/Release/configs/` next to the executable output
 - `Config::ReadSettings`, `CopySettings`, `MutateSettings`, and `MutateSettingsVoid` are the supported access patterns
 - runtime-only UI state does not belong in persisted config
+- independent default-off modes persist through `skinchanger_butterfly`,
+  `skinchanger_enabled`, `skinchanger_agents_enabled` and `skinchanger_gloves_enabled`
+- `ApplySettings()` activates `Skins` when any of the four switches is true;
+  profiles also store per-definition finishes, both team agents and glove settings
+- profile loading initializes the candidate `skins` config to defaults before
+  reading its keys, so absent legacy-profile keys cannot inherit enabled writes
 
 Critical rules:
 - every persistent setting must be added to `BuildRegistry()`
@@ -351,6 +455,9 @@ Responsibilities:
 - detach cleanly
 - module base lookup
 - stealth behavior
+- open separate cosmetic-operation handles with creation-time validation
+  against the current read attachment; model-call rights are requested only
+  for the Butterfly path
 
 Critical rules:
 - never retain stale handles across a restart
@@ -370,7 +477,11 @@ Current behavior:
 - `GameManager::Update()` runs only on the memory thread
 - telemetry and player state are rebuilt each update
 - `PublishFrameState()` creates the immutable snapshot consumed by render features
-- `VisibilityManager` can supply trace-based visibility, with fallback to spotted state
+- `VisibilityManager` is an unavailable compatibility facade; it performs no engine trace
+- player spotted state comes from the local slot's spotted-by mask
+- local eyes require a validated inherited `C_BaseModelEntity::m_vecViewOffset`
+- `grenade_reader` acquires selected-grenade state through weapon services,
+  independently of player-weapon labels or cosmetic feature activation
 
 Critical rules:
 - invalid backend data must result in empty publication, not stale publication
@@ -426,10 +537,12 @@ Current registered features:
 - Triggerbot
 - Misc
 - Bomb
+- Grenades
 - Radar
 - DebugOverlay
 - RCSSystem
 - SoundEsp
+- Skins
 
 Feature manager behavior:
 - registration is factory-based
@@ -455,10 +568,19 @@ Responsibilities:
 - rounded skeleton
 - off-screen indicators
 - bullet tracers
+- five animated tracer styles, map-clipped predicted endpoints and surface-aligned impacts
 - hitmarker
 
 Current behavior:
 - tracers and hitmarker are telemetry-driven
+- `esp/bullet_tracers` owns shot/impact reconciliation and independent lifetimes;
+  observed impact endpoints take precedence over later fallback predictions
+- `esp/bullet_effects` builds world-space beam, lightning, helix, pulse, ember,
+  ring, ripple and starburst geometry; wall effects use the raycast surface normal
+- `core/world/collision_map` loads the Chams occluder selection asynchronously;
+  `CollisionWorld::Raycast` supplies contact position/normal through the BVH
+- Shot Effects can enable the ESP feature instance independently of player boxes
+- see `docs/bullet-effects.md` for static-geometry limits and verification commands
 - combat visual state is stored on the feature instance, not in render-local statics
 
 ### `Sound ESP`
@@ -487,12 +609,12 @@ Responsibilities:
 The side defaults are `tm_phoenix.glb` (T) and `ctm_sas.glb` (CT).
 GLB joints bind to the tracked body bones by name. Joints without a
 tracked counterpart inherit their closest tracked ancestor's transform.
-The posed body uses rigid transforms derived from the tracked positions.
 Chams checks the shared Animgraph 2 world-model rig, the GLB joint order
-and the legacy pose order against the torso and limb chains.
-An implausible limb sample and its descendants
-inherit the last usable parent transform.
-When the skeleton is unavailable, the model uses its bind pose at the player origin.
+and the legacy pose order against the torso and limb chains. It preserves
+valid live rotations and repairs individual stale joints using the resolved
+parent and any usable joint positions. Optional finger and gear joints are
+checked against the repaired parent. A pose without trusted torso anchors
+or sufficient consistent limb samples is skipped.
 
 Map occlusion:
 - `snapshot.mapName` is read from `matchmaking.dll` (`dwGameTypes + 0x120`,
@@ -509,6 +631,108 @@ Map occlusion:
 Critical rules:
 - do not assume arbitrary game bone memory layouts without verifying against the project’s current `BoneData` usage
 - if chams data becomes invalid, skip the draw instead of pushing garbage matrices to GPU
+
+### `Grenades`
+
+- `core/game/grenade_reader` captures held throw state and known grenade
+  projectiles through optional schema fields on the memory thread.
+- `GameSnapshot::grenades` publishes immutable capture results and availability
+  flags; the feature never reads process memory from rendering.
+- `core/world/map_geometry` is the canonical Source2Viewer physics-GLB parser
+  shared with Chams. Grenades retain grenadeclip meshes; Chams skips clip meshes.
+- `core/world/collision_world` builds a BVH and sweeps a sphere against triangle
+  faces, edges and vertices.
+- `features/grenades/prediction` contains approximate launch and bounce physics.
+- `features/grenades/grenades` owns asynchronous map loading, held preview,
+  projectile markers, fading observed trails and dashed future paths.
+- `preview_history` retains the last estimated line during preparation and for
+  3..5 seconds after release (default 4); it survives the resulting weapon switch.
+- the grenade feature waits for its own current-map collision mesh; no
+  collision-free loading fallback is used and ESP/Chams are not prerequisites.
+- `World > Grenades` configures the feature; `grenades_*` profile keys persist it.
+
+See `docs/grenades.md` for limits, data contracts, build commands and verification.
+
+### `Skins`
+
+Files and ownership:
+
+- `skins.cpp/.h`: feature lifecycle, shared status access and coordination of
+  four independent modes through one bounded cosmetic controller
+- `skins_config.h`: default-off switches and per-weapon parameter values
+- `cosmetic_catalog.cpp/.h`: validated offline catalog and team/model lookup;
+  `cosmetic_definitions.h` is generated from that catalog by the importer
+- `agent_model_program.cpp/.h`: fixed local-player model call with queued
+  team/life guards, using the existing SDL/SetModel bindings
+- `glove_state.cpp/.h`: read-only embedded-glove capture and native attribute
+  readback, including consumed refresh flags and incomplete-read handling
+- `skin_patch.cpp/.h`: retained scalar-transaction utility and schema validation;
+  its rollback tests do not describe rollback of native engine state
+- `active_weapon.cpp/.h`: read-only active-weapon acquisition through weapon
+  services, full handle/serial validation and legacy-pointer compatibility;
+  a failed services capture never falls back to the legacy pointer
+- `weapon_inventory.cpp/.h`: read-only capture of owned weapon slots, bounded
+  to 64; checks chunk roots, full serials, duplicate handles and capture changes;
+  revalidates membership before each parameter mutation
+- `knife_inventory.cpp/.h`: bounded inventory traversal, full handle/serial
+  checks, holstered-knife selection and numeric/classname stock-token recognition;
+  definition 59 accepts the user-observed `609768950` token for `weapon_knife_t`
+- `knife_model.cpp/.h`: current-client native bindings, SDL exports, one shared
+  knife/paint/agent/glove queue, readback, attempt limits and target-resource lifetime
+- `knife_model_program.cpp/.h`: data-only construction of the fixed model-call
+  program; SetModel precedes native subclass/HUD notification, with identity and
+  equipment checks after each mutating engine call
+- `skin_call_program.cpp/.h`: fixed native paint/glove operations and main-thread
+  callback/scheduler programs; root/identity guards execute inside the callback
+- `skin_image.cpp/.h`: bounded mapped-PE identity and non-forwarded export lookup
+
+Current behavior:
+
+- the left-sidebar `Skins` page has a catalog browser with 2,309 local item
+  images, search/filter/favorites, an item
+  settings panel and independent knife/finish/agent/glove switches; it has no 3D preview
+- Butterfly targets the default CT/T knife or an existing Butterfly definition
+  by default for old profiles; the image browser can choose all 20 supported
+  knife definitions and waits until another weapon is active
+- its model path retains the supplied archive's item-data calls; the native
+  OnSubclassIDChanged callback replaces the incompatible older subclass binding
+- all four modes execute through SDL_RunOnMainThread with wait_complete=true; the
+  worker calls SDL only, and the callback checks SDL_IsMainThread before writes
+- paint attributes are set by the native item setter, with game-owned allocation;
+  the native per-item material-clear/regeneration sequence requires no client patch
+- `glove_state.cpp/.h` captures the pawn's embedded item and checks its native
+  attribute list; the glove callback initializes the chosen type and requests
+  `m_bNeedToReApplyGloves`, without using weapon fallback fields on the pawn
+- Original selections remain enabled with paint zero, so the paint callback
+  clears an existing custom finish rather than just stopping future updates
+- it validates inventory identity and the reference function candidate before
+  dispatch; those checks do not prove compatibility or engine thread safety
+- successful paint readback and returned native calls are distinct from verified
+  visual material/HUD/animation outcomes. The user confirmed successful knife
+  model replacement on 2026-12-12; separate HUD-icon, individual animation,
+  weapon-finish and lifecycle checks remain not run. The completion status
+  `Native subclass/HUD notification and model update returned on the main thread.
+  Check deploy and inspect.` is informational, not an error
+- the parameter writer updates owned AK-47, M4A1-S and Glock-18 instances,
+  and now all 55 firearm/knife definition slots in the generated catalog,
+  including holstered items; it reacquires pawn, entity system and ownership
+  inside each queued callback. The current native profile rejects unsupported
+  PE identities/schema values; the older active-only utility is not a fallback
+- disabling stops new work and does not restore an already changed model
+- an unresolved call retains its 8 KiB code/result allocation; it is never freed
+  merely because a wait timed out or the scheduler stopped. SDL-return confirmation
+  is required before release. Overlay exit can retain that one allocation until
+  target-process exit. Retry is remembered while a callback is pending
+
+The current source methods, call order, configuration, failure handling and
+verification commands are maintained in [docs/skin-methods.md](docs/skin-methods.md).
+The catalog/UI and glove evidence are recorded in [docs/skin-library.md](docs/skin-library.md)
+and [docs/glove-application.md](docs/glove-application.md).
+The later agent report and its unresolved evidence are reconciled in
+[docs/butterfly-research.md](docs/butterfly-research.md).
+The installed-client static inspection and remaining integration blockers are
+recorded in [docs/skins-main-thread-2000952.md](docs/skins-main-thread-2000952.md).
+Earlier source snapshots remain in `docs/skins-2000952.md` and `docs/butterfly.md`.
 
 ## 7. Render Layer
 
@@ -548,15 +772,21 @@ Critical rules:
 
 Responsibilities:
 - top-level menu
-- 5-tab layout: `Legitbot`, `Visuals`, `World`, `Misc`, `Settings`
+- six sidebar destinations: `Visuals`, `World`, `Combat`, `Utilities`, `Skins`,
+  `Settings`
 - reusable UI components
 - config management UI
 
 Current architecture:
 - left nav rail
-- central live preview used primarily by `Visuals`
-- right settings pane with cards and grouped controls
-- `tab_visuals.cpp` contains `ESP`, `Chams`, `Radar`, `Sound ESP`, and alert-like visual controls
+- the workspace contains settings cards; `Visuals > Players` can show an
+  optional player preview pane
+- `tab_visuals.cpp` owns player ESP, skeleton and effects/Chams controls
+- `tab_world.cpp` owns radar, sound ESP and alerts
+- `tab_legit.cpp` owns Aimbot, Triggerbot and Recoil controls under `Combat`
+- `tab_misc.cpp` owns the crosshair utility
+- `tab_skins.cpp` owns Butterfly and the older weapon-parameter controls, with
+  no preview subtab
 
 Critical rules:
 - menu controls and config registry must evolve together
@@ -580,9 +810,13 @@ Critical rules:
 
 ## 9. Build And Runtime Paths
 
-### Build Inputs
+### Build And Data Inputs
 
-Runtime offset inputs come from:
+Build products are written to `build/bin/Release/`; CMake installation copies
+the executables and applicable assets to `build/Release/`. The source-backed
+reference inspection under `build/reference/` is not a runtime dependency.
+
+Runtime offset inputs are loaded or refreshed under:
 
 ```text
 build/Release/cache_offsets/
@@ -595,6 +829,8 @@ Runtime expects:
 ```text
 build/Release/configs/
 build/Release/cs2overlay.exe
+build/Release/GenesisLauncher.exe
+build/Release/assets/launcher/bluebackground.jpg
 ```
 
 ### Assets
@@ -621,6 +857,15 @@ Run the installed `cs2overlay.exe --self-test-chams-maps` to load the map
 geometry on Direct3D 11 WARP and compare both color settings on one SAS model
 partially obscured by a wall on Mirage. The test runs without starting CS2.
 
+The earlier standalone AK-47, M4A1-S and Glock-18 artistic preview code remains
+in the repository but is not exposed by the current `Skins` page. Its profile
+keys and optional assets are retained for compatibility. Generate those assets using
+`python scripts/import_skin_previews.py <Source2Viewer-CLI.exe> <pak01_dir.vpk>`.
+CMake installs the three GLBs under `assets/skin_preview`. The installed
+`cs2overlay.exe --self-test-skins` compares all four finishes for each weapon
+offscreen on Direct3D 11 WARP.
+That preview test does not exercise Butterfly, target execution or CS2 models.
+
 If mesh filenames or asset folder structure change, update:
 - the feature loader in `src/features/chams/chams.cpp`
 - this document
@@ -639,9 +884,24 @@ Responsibilities:
 - install map collision GLBs from `assets/maps` when present
 - verify the catalog, side defaults and source GLBs are present after installation
 
+`build.bat --no-pause` supports unattended build/test/install and asset checks.
+The obsolete `GenesisLauncher.exe --self-test-scene-preview` invocation was
+removed in the earlier functional stability pass. The script does not open the
+interactive launcher. Explicit equivalent commands are in
+[README.md](README.md#build).
+
 ## 10. Current Constraints
 
-- runtime integration still requires a real CS2 session; automated tests cover parsers and pure state logic
+- runtime integration still requires a real CS2 session; the 24 currently
+  registered checks cover parsers, state/math, grenade capture/history/rendering,
+  bullet effects, launcher/appearance, configuration, input and local cosmetic fixtures
+- exact animated muzzle acquisition is missing; tracer barrel alignment currently
+  uses manual normalized-screen calibration without changing the physical hit ray
+- the local ABI fixture executes only against synthetic objects in its own
+  process; it does not establish a valid engine ABI or correct knife animations
+- the SDL queue ABI and native call sites have local/static checks. Safe timing
+  within a game/render frame, live object lifetimes, HUD/animations and target
+  rendering remain unverified; see `docs/skins-main-thread-2000952.md`
 - the optional binary mutation step is disabled by default because it breaks reproducible builds
 - offset files are still external inputs
 - final visual correctness of `Chams` depends on mesh export quality and bone mapping quality
@@ -721,6 +981,18 @@ These are reasons to centralize and document behavior carefully, not reasons to 
 - verify GLB loader assumptions still match the exported models
 - verify bone mapping assumptions still hold
 - if deformation math changes, test both T and CT meshes
+
+### If you change `Skins`
+
+- keep knife, finish, agent and glove switches independent and default-off
+- update `OffsetSet`, parsing, configuration registry and diagnostics together
+- validate inventory identity again before a mutation and distinguish missing
+  data from a successful empty inventory
+- preserve resources until any dispatched call has definitely finished
+- update the source/build provenance and unresolved compatibility conditions
+- separate synthetic/local tests from target attach, execution and visual results
+- update `docs/skin-methods.md`, the affected evidence guide and the user-facing
+  workflow in `README.md`; preserve earlier reports as historical evidence
 
 ## 13. Documentation Rule
 

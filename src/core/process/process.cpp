@@ -147,7 +147,31 @@ NTSTATUS Process::NtRead(void *address, void *buffer, size_t size) {
              : status;
 }
 
-// ─── NtWrite ─────────────────────────────────────────────────────────────────
+HANDLE Process::OpenWriteHandle(DWORD &error, bool modelCalls) {
+  std::lock_guard lock(s_mutex);
+  error = ERROR_INVALID_HANDLE;
+  if (!hProcess || !IsHandleAlive(hProcess)) return nullptr;
+  FILETIME originalCreation{}, exit{}, kernel{}, user{};
+  if (!GetProcessTimes(hProcess, &originalCreation, &exit, &kernel, &user)) {
+    error = GetLastError();
+    return nullptr;
+  }
+  HANDLE handle = OpenProcess(PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION |
+      PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE |
+      (modelCalls ? (PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION) : 0),
+      FALSE, ::GetProcessId(hProcess));
+  if (!handle) { error = GetLastError(); return nullptr; }
+  FILETIME creation{};
+  if (!GetProcessTimes(handle, &creation, &exit, &kernel, &user) ||
+      CompareFileTime(&originalCreation, &creation) != 0 || !IsHandleAlive(handle)) {
+    error = ERROR_INVALID_HANDLE;
+    CloseHandle(handle);
+    return nullptr;
+  }
+  error = ERROR_SUCCESS;
+  return handle;
+}
+
 // ─── TryStealHandle ─────────────────────────────────────────────────────────
 // Enumerate all handles in the system; look for one pointing to cs2.exe (by
 // PID) that is owned by a trusted process, then DuplicateHandle it into our

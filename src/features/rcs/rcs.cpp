@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <algorithm>
 #include <cmath>
+#include <cctype>
 #include <shared_mutex>
 #include <unordered_set>
 
@@ -19,10 +20,10 @@ bool RCSSystem::IsWeaponSupported(const std::string& weaponName) {
     // means "not resolved yet", which must not be treated as supported.
     if (weaponName.empty()) return false;
 
-    static const std::unordered_set<std::string> unsupported = {
-        "deagle", "elite", "fiveseven", "glock", "taser", "hkp2000", "p250",
-        "cz75a", "revolver", "tec9", "usp_silencer", "ssg08", "awp", "g3sg1",
-        "scar20", "xm1014", "mag7", "sawedoff", "nova"
+    static const std::unordered_set<std::string> supported = {
+        "ak47", "aug", "famas", "galilar", "m4a1", "m4a1_silencer", "m4a1s",
+        "sg556", "mac10", "mp5sd", "mp7", "mp9", "p90", "bizon", "ump45",
+        "m249", "negev"
     };
 
     std::string w = weaponName;
@@ -30,13 +31,17 @@ bool RCSSystem::IsWeaponSupported(const std::string& weaponName) {
         return static_cast<char>(std::tolower(ch));
     });
 
-    return unsupported.find(w) == unsupported.end();
+    if (w.starts_with("weapon_")) w.erase(0, 7);
+    return supported.contains(w);
 }
 
 void RCSSystem::ResetState() {
     prevPunch_ = {0.0f, 0.0f};
     smoothX_ = 0.0f;
     smoothY_ = 0.0f;
+    remainderX_ = remainderY_ = 0.0f;
+    previousShots_ = 0;
+    previousWeapon_.clear();
 }
 
 void RCSSystem::OnDisable() { ResetState(); }
@@ -55,11 +60,17 @@ void RCSSystem::Update(const FeatureFrame &frame) {
              RCS.yawStrength, RCS.smooth, A.sensitivity};
     }
 
-    if (!s.enabled) { ResetState(); return; }
-    if (Render::Menu::IsOpen()) { ResetState(); return; }
-    if (!Input::InputManager::IsKeyDown(s.key)) { ResetState(); return; }
+    const bool allowed = s.enabled && !Render::Menu::IsOpen() &&
+        Input::InputManager::CanSendMouse() && Input::InputManager::IsKeyDown(s.key);
+    if (!inputActivity_.Continue(frame.game, allowed)) {
+        ResetState();
+        if (std::isfinite(frame.game.localAimPunch.x) && std::isfinite(frame.game.localAimPunch.y))
+            prevPunch_ = frame.game.localAimPunch;
+        return;
+    }
 
     const auto &snapshot = frame.game;
+    if (!inputActivity_.NewSample(snapshot)) return;
     if (snapshot.localPawn == 0) { ResetState(); return; }
 
     const std::string &weapon = snapshot.localWeaponName;
@@ -68,11 +79,26 @@ void RCSSystem::Update(const FeatureFrame &frame) {
     const int shotsFired = snapshot.localShotsFired;
     const float punchX = snapshot.localAimPunch.x;
     const float punchY = snapshot.localAimPunch.y;
+    if (!std::isfinite(punchX) || !std::isfinite(punchY) || !std::isfinite(s.sensitivity) ||
+        !std::isfinite(s.pitchStrength) || !std::isfinite(s.yawStrength) || !std::isfinite(s.smooth)) {
+        ResetState();
+        return;
+    }
+
+    if (weapon != previousWeapon_ || shotsFired < previousShots_) {
+        ResetState();
+        previousWeapon_ = weapon;
+        previousShots_ = shotsFired;
+        prevPunch_ = {punchX, punchY};
+        return;
+    }
+    previousShots_ = shotsFired;
 
     if (shotsFired <= 1 || shotsFired < s.startBullet) {
         prevPunch_ = {punchX, punchY};
         smoothX_ = 0.0f;
         smoothY_ = 0.0f;
+        remainderX_ = remainderY_ = 0.0f;
         return;
     }
 
@@ -82,6 +108,7 @@ void RCSSystem::Update(const FeatureFrame &frame) {
 
     const float moveX = (deltaY * s.yawStrength * 2.0f / sensitivity) / -0.022f;
     const float moveY = (deltaX * s.pitchStrength * 2.0f / sensitivity) / 0.022f;
+    if (!std::isfinite(moveX) || !std::isfinite(moveY)) { ResetState(); return; }
 
     const float factor = std::clamp(s.smooth, 1.0f, 100.0f);
     smoothX_ += (moveX - smoothX_) / factor;
@@ -91,11 +118,15 @@ void RCSSystem::Update(const FeatureFrame &frame) {
     smoothX_ = std::clamp(smoothX_, -kMaxCompensation, kMaxCompensation);
     smoothY_ = std::clamp(smoothY_, -kMaxCompensation, kMaxCompensation);
 
-    const int sendX = static_cast<int>(std::round(smoothX_));
-    const int sendY = static_cast<int>(std::round(smoothY_));
+    const float accumulatedX = smoothX_ + remainderX_;
+    const float accumulatedY = smoothY_ + remainderY_;
+    const int sendX = static_cast<int>(std::round(accumulatedX));
+    const int sendY = static_cast<int>(std::round(accumulatedY));
+    remainderX_ = accumulatedX - sendX;
+    remainderY_ = accumulatedY - sendY;
 
     if (sendX != 0 || sendY != 0) {
-        Input::InputManager::SendMouseDelta(sendX, sendY);
+        if (!Input::InputManager::SendMouseDelta(sendX, sendY)) { ResetState(); return; }
     }
 
     prevPunch_ = {punchX, punchY};

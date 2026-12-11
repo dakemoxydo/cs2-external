@@ -20,6 +20,9 @@ public:
   static bool Attach(const std::wstring &processName);
   static void Detach();
   static DWORD GetProcessId();
+  // Caller owns this explicit write handle. Never borrow another process's
+  // handle for writes; verify creation time against the read attachment.
+  static HANDLE OpenWriteHandle(DWORD &error, bool modelCalls = false);
 
   /// Direct NtReadVirtualMemory call (replaces ReadProcessMemory).
   /// Returns NTSTATUS: 0 (STATUS_SUCCESS) on success, error code on failure.

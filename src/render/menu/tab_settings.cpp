@@ -87,12 +87,15 @@ bool HasNonWhitespace(const char *text) {
   return false;
 }
 
-void RefreshConfigList() {
-  s_configList = Config::ConfigManager::ListConfigs();
-  if (s_configSelected >= static_cast<int>(s_configList.size())) {
-    s_configSelected =
-        s_configList.empty() ? 0 : static_cast<int>(s_configList.size()) - 1;
+void RefreshConfigList(std::string selection = {}) {
+  if (selection.empty() && s_configSelected >= 0 &&
+      s_configSelected < static_cast<int>(s_configList.size())) {
+    selection = s_configList[s_configSelected];
   }
+  if (selection.ends_with(".json")) selection.resize(selection.size() - 5);
+  s_configList = Config::ConfigManager::ListConfigs();
+  const auto found = std::find(s_configList.begin(), s_configList.end(), selection);
+  s_configSelected = found == s_configList.end() ? 0 : static_cast<int>(found - s_configList.begin());
 }
 
 void PollOffsetJobs() {
@@ -159,7 +162,7 @@ void RenderProfilesCard() {
       s_profileActionMessage = "Enter a profile name before saving.";
     } else if (Config::ConfigManager::Save(profileName)) {
       strncpy_s(s_configName, sizeof(s_configName), profileName.c_str(), _TRUNCATE);
-      RefreshConfigList();
+      RefreshConfigList(profileName);
       s_profileActionSuccess = true;
       s_profileActionMessage = "Profile saved successfully.";
     } else {
@@ -196,8 +199,7 @@ void RenderProfilesCard() {
   } else {
     if (ImGui::Button("Load profile",
                       ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
-      std::string profileName =
-          SanitizeProfileName(s_configList[s_configSelected].c_str());
+      const std::string &profileName = s_configList[s_configSelected];
       if (Config::ConfigManager::Load(profileName)) {
         strncpy_s(s_configName, sizeof(s_configName),
                   s_configList[s_configSelected].c_str(), _TRUNCATE);

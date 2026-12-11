@@ -30,7 +30,7 @@ void Bomb::OnDisable() { ResetState(); }
 void Bomb::Update(const FeatureFrame &frame) {
   const SDK::BombInfo &info = frame.game.bombInfo;
 
-  if (!info.isPlanted) {
+  if (!info.isPlanted || !std::isfinite(info.timeLeft) || info.timeLeft <= 0.0f) {
     ResetState();
     return;
   }
@@ -38,8 +38,8 @@ void Bomb::Update(const FeatureFrame &frame) {
   planted_ = true;
   site_ = info.site;
   timeLeft_ = info.timeLeft;
-  totalTime_ = info.totalTime > 0.0f ? info.totalTime : 40.0f;
-  isBeingDefused_ = info.isBeingDefused;
+  totalTime_ = std::isfinite(info.totalTime) && info.totalTime > 0.0f ? info.totalTime : 40.0f;
+  isBeingDefused_ = info.isBeingDefused && std::isfinite(info.defuseTimeLeft) && info.defuseTimeLeft > 0.0f;
   defuseTimeLeft_ = info.defuseTimeLeft;
 }
 
@@ -50,15 +50,16 @@ void Bomb::Render(const FeatureFrame &frame, Render::DrawList & /*drawList*/) {
 
   float progress = totalTime_ > 0.0f ? timeLeft_ / totalTime_ : 0.0f;
   progress = (std::clamp)(progress, 0.0f, 1.0f);
-  const char *site = (site_ == 1) ? "B" : "A";
+  const char *site = site_ == 1 ? "B" : (site_ == 0 ? "A" : "?");
 
   int gameW = Render::Overlay::GetGameWidth();
   if (gameW <= 0) return;
   const float winW = 240.0f;
+  const float winH = isBeingDefused_ ? 82.0f : 62.0f;
   ImGui::SetNextWindowPos(
-      ImVec2((gameW - winW) * 0.5f, Render::Overlay::GetGameHeight() - 80.0f),
+      ImVec2((gameW - winW) * 0.5f, (std::max)(0.0f, Render::Overlay::GetGameHeight() - winH - 18.0f)),
       ImGuiCond_Always);
-  ImGui::SetNextWindowSize(ImVec2(winW, 62.0f), ImGuiCond_Always);
+  ImGui::SetNextWindowSize(ImVec2(winW, winH), ImGuiCond_Always);
   ImGui::SetNextWindowBgAlpha(0.82f);
 
   ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar |
@@ -84,11 +85,11 @@ void Bomb::Render(const FeatureFrame &frame, Render::DrawList & /*drawList*/) {
   snprintf(label, sizeof(label), "BOMB [%s]  %.0fs", site, ceilf(timeLeft_));
   ImGui::ProgressBar(progress, ImVec2(-1.0f, 22.0f), label);
   ImGui::PopStyleColor();
-  if (isBeingDefused_ && defuseTimeLeft_ > 0.0f) {
-    ImGui::TextColored(col, "%.1fs left  |  Defuse %.1fs  |  Site: %s", timeLeft_,
-                       defuseTimeLeft_, site);
-  } else {
-    ImGui::TextColored(col, "%.1fs left  |  Site: %s", timeLeft_, site);
+  ImGui::TextColored(col, "%.1fs left  |  Site: %s", timeLeft_, site);
+  if (isBeingDefused_) {
+    const bool inTime = defuseTimeLeft_ < timeLeft_;
+    ImGui::TextColored(inTime ? ImVec4(0.2f, 1.0f, 0.4f, 1.0f) : ImVec4(1.0f, 0.3f, 0.3f, 1.0f),
+                       "Defuse %.1fs  |  %s", defuseTimeLeft_, inTime ? "In time" : "Too late");
   }
   ImGui::End();
 }

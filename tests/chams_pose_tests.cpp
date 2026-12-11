@@ -130,12 +130,63 @@ void CheckLiveRotations(const BindPositions &bind, const BoneMatrix3x4 &turn,
                  {live.x, live.y, live.z + 3.0f}, 0.005f),
             "Wrist or ankle lost its own rotation");
   }
-  transforms[rig[modelOrder[BONE_HAND_L]].worldIndex].qw = 0.0f;
-  transforms[rig[modelOrder[BONE_HAND_L]].worldIndex].qx = 0.0f;
-  transforms[rig[modelOrder[BONE_HAND_L]].worldIndex].qy = 0.0f;
-  transforms[rig[modelOrder[BONE_HAND_L]].worldIndex].qz = 0.0f;
+  const int leftHand = modelOrder[BONE_HAND_L];
+  const int rightAnkle = modelOrder[BONE_ANKLE_R];
+  const auto anklePoint = skin[rightAnkle].TransformPoint({-3, -2, 4});
+  auto &hand = transforms[rig[leftHand].worldIndex];
+  hand.qx = hand.qy = hand.qz = hand.qw = 0.0f;
+  Require(BuildAgentSkinMatrices(bind, modelOrder, rig, positions, transforms, origin, skin),
+          "Missing wrist rotation discarded the agent");
+  Require(Near(skin[leftHand].TransformPoint(bind[BONE_HAND_L]), hand.position),
+          "Reconstructed wrist lost its measured position");
+  Require(Near(skin[rightAnkle].TransformPoint({-3, -2, 4}), anklePoint),
+          "Reconstructing a wrist changed the healthy ankle pose");
+
+  // The GLB palette can put a child before its parent. The finger tip still
+  // has an old world position after the intermediate finger stopped updating.
+  constexpr int fingerTip = 28;
+  constexpr int fingerBase = 29;
+  const auto makeFinger = [&](int slot, int parent, std::string_view name, SDK::Vector3 point) {
+    auto &joint = rig[slot];
+    joint.worldIndex = WorldModelBoneIndex(name);
+    Require(joint.worldIndex >= 0, "missing finger joint");
+    joint.parent = parent;
+    joint.bindOrigin = point;
+    joint.inverseBind = BoneMatrix3x4::Identity();
+    joint.inverseBind.SetOrigin({-point.x, -point.y, -point.z});
+  };
+  makeFinger(fingerBase, leftHand, "finger_index_0_L", {-1, 23, 44});
+  makeFinger(fingerTip, fingerBase, "finger_index_1_L", {-1, 25, 44});
+  auto &tip = transforms[rig[fingerTip].worldIndex];
+  tip.position = turn.TransformPoint(rig[fingerTip].bindOrigin);
+  tip.position.x += 18.0f;
+  tip.qz = tip.qw = std::sqrt(0.5f);
+  Require(BuildAgentSkinMatrices(bind, modelOrder, rig, positions, transforms, origin, skin),
+          "Stale high-LOD finger discarded the agent");
+  Require(Near(skin[fingerTip].TransformPoint(rig[fingerTip].bindOrigin),
+               skin[leftHand].TransformPoint(rig[fingerTip].bindOrigin)),
+          "Stale finger tip detached when its parent sample was unavailable");
+
+  const auto handWorldIndex = rig[leftHand].worldIndex;
+  positions[handWorldIndex] = {std::numeric_limits<float>::quiet_NaN(), 0, 0};
+  Require(BuildAgentSkinMatrices(bind, modelOrder, rig, positions, transforms, origin, skin),
+          "Missing wrist position discarded the agent");
+  Require(Near(skin[leftHand].TransformPoint(bind[BONE_HAND_L]),
+               skin[modelOrder[BONE_ARM_LO_L]].TransformPoint(bind[BONE_HAND_L])),
+          "Wrist without a position failed to inherit from the forearm");
+
+  positions[handWorldIndex] = hand.position;
+  const int leftForearm = modelOrder[BONE_ARM_LO_L];
+  auto &forearm = transforms[rig[leftForearm].worldIndex];
+  forearm.qz = -std::sqrt(0.5f);
+  Require(BuildAgentSkinMatrices(bind, modelOrder, rig, positions, transforms, origin, skin),
+          "One stale forearm rotation discarded the agent");
+  Require(Near(skin[leftForearm].TransformPoint(bind[BONE_HAND_L]), hand.position),
+          "A stale normalized rotation twisted the forearm away from its wrist");
+
+  transforms[rig[modelOrder[BONE_PELVIS]].worldIndex] = {};
   Require(!BuildAgentSkinMatrices(bind, modelOrder, rig, positions, transforms, origin, skin),
-          "Invalid wrist rotation produced a live model");
+          "A pose without a valid torso root was drawn");
 }
 
 } // namespace

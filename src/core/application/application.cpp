@@ -250,6 +250,7 @@ void Application::Shutdown() {
 
     VisibilityManager::ResetProcessState();
     SDK::Updater::Shutdown();
+    Input::InputManager::SetMouseTarget(nullptr);
     Features::FeatureManager::ShutdownAll();
     Render::ImGuiManager::Shutdown();
     Render::Renderer::Shutdown();
@@ -349,6 +350,9 @@ bool Application::RenderLoop() {
 
             if (!state_.running || StopRequested()) break;
             Input::InputManager::Poll();
+            if (!IsForegroundGameWindow(Render::Overlay::GetCS2WindowHandle())) {
+                Input::InputManager::SetMouseTarget(nullptr);
+            }
             if (Input::InputManager::IsKeyDown(VK_END) || Render::Menu::ShouldClose()) {
                 state_.running = false;
                 break;
@@ -376,6 +380,7 @@ bool Application::RenderLoop() {
                 pendingMenuWindow_ = nullptr;
                 pendingMenuRestore_ = nullptr;
                 closeOnEscapeRelease_ = false;
+                Input::InputManager::SetMouseTarget(nullptr);
                 SetGameUpdatesNeeded(false);
                 pacer.PaceTo(frameStart, std::chrono::milliseconds(50));
                 continue;
@@ -398,9 +403,13 @@ bool Application::RenderLoop() {
             GameManager::EnableSkeletonRead(espEnabled && frameSettings.esp.showBones);
             GameManager::EnableChamsRead(frameSettings.chams.enabled);
             GameManager::EnableWeaponRead(espEnabled && frameSettings.esp.showWeapon);
+            GameManager::EnableGrenadeRead(frameSettings.grenades.enabled);
 
             if (Render::Menu::NeedsRender() || Features::FeatureManager::HasEnabledFeatures()) {
                 const auto gameSnapshot = GameManager::GetSnapshot();
+                Input::InputManager::SetMouseTarget(
+                    IsForegroundGameWindow(Render::Overlay::GetCS2WindowHandle()) &&
+                    !Render::Menu::IsOpen() ? Render::Overlay::GetCS2WindowHandle() : nullptr);
                 const Features::FeatureFrame featureFrame{*gameSnapshot, frameSettings};
                 Features::FeatureManager::UpdateAll(featureFrame);
                 Render::ImGuiManager::NewFrame();

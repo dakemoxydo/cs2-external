@@ -160,6 +160,7 @@ void SoundEsp::ResetState() {
   m_rings.clear();
   m_lastAudioEventId = 0;
   m_lastObservedLocalPawn = 0;
+  m_lastFrameTime = 0.0f;
 }
 
 void SoundEsp::Update(const FeatureFrame &frame) {
@@ -176,17 +177,26 @@ void SoundEsp::Update(const FeatureFrame &frame) {
     return;
   }
 
-  if (gameSnapshot.localPawn != m_lastObservedLocalPawn) {
+  if (gameSnapshot.localPawn != m_lastObservedLocalPawn ||
+      gameSnapshot.frameTimeSeconds < m_lastFrameTime) {
     m_rings.clear();
     m_lastAudioEventId = 0;
     m_lastObservedLocalPawn = gameSnapshot.localPawn;
   }
 
   const float now = gameSnapshot.frameTimeSeconds;
+  if (!std::isfinite(now)) { ResetState(); return; }
+  m_lastFrameTime = now;
+  const float maxAge = snapshot.expandDuration + snapshot.fadeDuration;
   for (const auto &event : gameSnapshot.movementAudioEvents) {
     if (event.id <= m_lastAudioEventId) {
       continue;
     }
+    m_lastAudioEventId = event.id;
+    if (!std::isfinite(event.timeSeconds) || event.timeSeconds > now ||
+        now - event.timeSeconds > maxAge || !std::isfinite(event.strength) ||
+        !std::isfinite(event.origin.x) || !std::isfinite(event.origin.y) ||
+        !std::isfinite(event.origin.z)) continue;
     if (event.isTeammate && !snapshot.showTeammates) {
       m_lastAudioEventId = std::max(m_lastAudioEventId, event.id);
       continue;
@@ -197,21 +207,21 @@ void SoundEsp::Update(const FeatureFrame &frame) {
     case SDK::MovementAudioType::Jump:
       m_rings.push_back(MakeRing(
           event.origin, snapshot.jumpColor, snapshot.jumpMaxRadius * strength,
-          10.0f + strength * 8.0f, now));
+          10.0f + strength * 8.0f, event.timeSeconds));
       break;
     case SDK::MovementAudioType::Land:
       m_rings.push_back(MakeRing(
           event.origin, snapshot.landColor,
           (std::max)(snapshot.landMaxRadius * 0.5f,
                      snapshot.landMaxRadius * strength),
-          12.0f + strength * 10.0f, now));
+          12.0f + strength * 10.0f, event.timeSeconds));
       break;
     default:
       m_rings.push_back(MakeRing(
           event.origin, snapshot.footstepColor,
           (std::max)(snapshot.footstepMaxRadius * 0.4f,
                      snapshot.footstepMaxRadius * strength),
-          8.0f + strength * 6.0f, now));
+          8.0f + strength * 6.0f, event.timeSeconds));
       break;
     }
 
@@ -224,7 +234,6 @@ void SoundEsp::Update(const FeatureFrame &frame) {
                       static_cast<std::ptrdiff_t>(m_rings.size() - kMaxActiveRings));
   }
 
-  const float maxAge = snapshot.expandDuration + snapshot.fadeDuration;
   m_rings.erase(std::remove_if(m_rings.begin(), m_rings.end(),
                                [now, maxAge](const SoundRing &ring) {
                                  return (now - ring.startTime) > maxAge;

@@ -22,6 +22,7 @@ public:
   static void EnableSkeletonRead(bool enable);
   static void EnableChamsRead(bool enable);
   static void EnableWeaponRead(bool enable);
+  static void EnableGrenadeRead(bool enable);
   static void SetInterpolationFactor(float factor);
   static void SetScreenSize(int width, int height);
   static bool IsOnScreen(const SDK::Vector3& worldPos);
@@ -59,6 +60,7 @@ private:
   static std::atomic<bool> s_readSkeleton;
   static std::atomic<bool> s_readChams;
   static std::atomic<bool> s_readWeapons;
+  static std::atomic<bool> s_readGrenades;
   static std::atomic<float> s_interpolationFactor;
   static std::atomic<int> s_screenWidth;
   static std::atomic<int> s_screenHeight;
@@ -71,6 +73,7 @@ private:
   static std::vector<SDK::Entity> players;
   static SDK::Vector3 localPos;
   static SDK::Vector3 localEyePos;
+  static bool localEyeValid;
   static SDK::Vector2 localAngles;
   static SDK::Vector2 localShootAngle;
   static SDK::Vector2 localAimPunch;
@@ -79,6 +82,7 @@ private:
   static bool localScoped;
   static uint32_t localCrosshairHandle;
   static uintptr_t localPawn;
+  static bool localAlive;
   static uintptr_t entityList;
   static SDK::BombInfo bombInfo;
   static std::string localWeaponName;

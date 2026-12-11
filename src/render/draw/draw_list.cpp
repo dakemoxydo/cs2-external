@@ -1,5 +1,6 @@
 #include "draw_list.h"
-#include <imgui.h>
+#include <imgui_internal.h>
+#include <cmath>
 
 namespace Render {
 
@@ -8,11 +9,26 @@ namespace {
 // is currently active. Callers must guard against nullptr to avoid a crash when
 // drawing happens outside an active ImGui frame (e.g. during device-lost
 // recovery).
-ImDrawList *GetDL() { return ImGui::GetBackgroundDrawList(); }
+ImDrawList *GetDL() {
+  const auto *context = ImGui::GetCurrentContext();
+  return context && context->WithinFrameScope ? ImGui::GetBackgroundDrawList() : nullptr;
+}
+
+bool ValidColor(const float *color) {
+  return color && std::isfinite(color[0]) && std::isfinite(color[1]) &&
+         std::isfinite(color[2]) && std::isfinite(color[3]);
+}
+
+bool ValidRect(float x, float y, float w, float h) {
+  return std::isfinite(x) && std::isfinite(y) && std::isfinite(w) && std::isfinite(h) &&
+         w >= 0.0f && h >= 0.0f;
+}
 } // namespace
 
 void DrawList::DrawLine(float x1, float y1, float x2, float y2, float color[4],
                          float thickness) {
+  if (!std::isfinite(x1) || !std::isfinite(y1) || !std::isfinite(x2) || !std::isfinite(y2) ||
+      !std::isfinite(thickness) || thickness <= 0.0f || !ValidColor(color)) return;
   ImDrawList *dl = GetDL();
   if (!dl) return;
   dl->AddLine(
@@ -24,6 +40,8 @@ void DrawList::DrawLine(float x1, float y1, float x2, float y2, float color[4],
 
 void DrawList::DrawBox(float x, float y, float w, float h, float color[4],
                          float thickness) {
+  if (!ValidRect(x, y, w, h) || !ValidColor(color) ||
+      !std::isfinite(thickness) || thickness <= 0.0f) return;
   ImDrawList *dl = GetDL();
   if (!dl) return;
   dl->AddRect(
@@ -35,6 +53,7 @@ void DrawList::DrawBox(float x, float y, float w, float h, float color[4],
 
 void DrawList::DrawFilledRect(float x, float y, float w, float h,
                                float color[4]) {
+  if (!ValidRect(x, y, w, h) || !ValidColor(color)) return;
   ImDrawList *dl = GetDL();
   if (!dl) return;
   dl->AddRectFilled(
@@ -45,6 +64,8 @@ void DrawList::DrawFilledRect(float x, float y, float w, float h,
 
 void DrawList::DrawCornerBox(float x, float y, float w, float h, float color[4],
                               float thickness) {
+  if (!ValidRect(x, y, w, h) || !ValidColor(color) ||
+      !std::isfinite(thickness) || thickness <= 0.0f) return;
   ImDrawList *dl = GetDL();
   if (!dl) return;
   ImU32 c = ImGui::ColorConvertFloat4ToU32(
@@ -66,6 +87,7 @@ void DrawList::DrawCornerBox(float x, float y, float w, float h, float color[4],
 }
 
 void DrawList::AddText(float x, float y, const char *text, float color[4]) {
+  if (!std::isfinite(x) || !std::isfinite(y) || !text || !ValidColor(color)) return;
   ImDrawList *dl = GetDL();
   if (!dl) return;
   dl->AddText(
@@ -77,6 +99,8 @@ void DrawList::AddText(float x, float y, const char *text, float color[4]) {
 
 void DrawList::DrawCircle(float x, float y, float radius, float color[4],
                            int segments, float thickness) {
+  if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(radius) || radius <= 0.0f ||
+      !std::isfinite(thickness) || thickness <= 0.0f || !ValidColor(color)) return;
   ImDrawList *dl = GetDL();
   if (!dl) return;
   dl->AddCircle(

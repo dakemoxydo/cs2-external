@@ -27,11 +27,9 @@ namespace Features {
 
 void Esp::ResetCombatVisuals() {
   m_lastLocalPawn = 0;
-  m_lastShotEventId = 0;
-  m_lastTraceEventId = 0;
   m_lastHitEventId = 0;
   m_lastHitEventTime = -100.0f;
-  m_activeTracers.clear();
+  m_tracers.Reset();
 }
 
 struct EspSnapshot {
@@ -50,14 +48,6 @@ struct EspSnapshot {
   float bulletTracerImpactColor[4], hitmarkerColor[4];
 };
 
-static SDK::Vector3 LerpVector(const SDK::Vector3 &a, const SDK::Vector3 &b,
-                               float t) {
-  return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t};
-}
-
-static float TracerImpactHold(float tracerLife) {
-  return std::clamp(tracerLife * 0.35f, 0.10f, 0.28f);
-}
 
 static EspSnapshot SnapshotEsp(const EspConfig &E) {
   EspSnapshot s{};
@@ -107,323 +97,29 @@ static EspSnapshot SnapshotEsp(const EspConfig &E) {
 }
 
 void Esp::Update(const FeatureFrame &frame) {
-  const EspSnapshot s = SnapshotEsp(frame.settings.esp);
-  const auto &snapshot = frame.game;
-  if (!s.enabled || snapshot.localPawn == 0) {
+  const auto &s=frame.settings.esp;
+  const auto &snapshot=frame.game;
+  if ((!s.enabled&&!s.showBulletTracers&&!s.showHitmarker)||!snapshot.localPawn||
+      !std::isfinite(snapshot.frameTimeSeconds)) {
     ResetCombatVisuals();
     return;
   }
-
-  if (snapshot.localPawn != m_lastLocalPawn) {
+  if (snapshot.localPawn!=m_lastLocalPawn) {
     ResetCombatVisuals();
-    m_lastLocalPawn = snapshot.localPawn;
+    m_lastLocalPawn=snapshot.localPawn;
   }
-
-  const float now = snapshot.frameTimeSeconds;
-  const float tracerLife = std::max(0.05f, s.bulletTracerLife);
-  const float impactHold = TracerImpactHold(tracerLife);
-
-  if (s.showBulletTracers) {
-    for (const auto &shot : snapshot.shotEvents) {
-      if (shot.id <= m_lastShotEventId) {
-        continue;
-      }
-
-      ActiveTracer tracer{};
-      tracer.shotId = shot.id;
-      tracer.start = shot.start;
-      tracer.end = shot.predictedEnd;
-      tracer.createdAt = shot.timeSeconds;
-      tracer.lastUpdatedAt = shot.timeSeconds;
-      tracer.expiresAt = shot.timeSeconds + tracerLife;
-      m_activeTracers.push_back(tracer);
-      m_lastShotEventId = std::max(m_lastShotEventId, shot.id);
-    }
-
-    for (const auto &trace : snapshot.bulletTraceEvents) {
-      if (trace.id <= m_lastTraceEventId) {
-        continue;
-      }
-
-      ActiveTracer *targetTracer = nullptr;
-      if (trace.shotId != 0) {
-        for (auto &activeTracer : m_activeTracers) {
-          if (activeTracer.shotId == trace.shotId) {
-            targetTracer = &activeTracer;
-            break;
-          }
-        }
-      }
-
-      if (targetTracer == nullptr) {
-        ActiveTracer tracer{};
-        tracer.shotId = trace.shotId;
-        tracer.start = trace.start;
-        tracer.end = trace.end;
-        tracer.createdAt = trace.timeSeconds;
-        tracer.lastUpdatedAt = trace.timeSeconds;
-        tracer.expiresAt = trace.timeSeconds + tracerLife;
-        tracer.hasImpact = trace.confirmedImpact;
-        if (trace.confirmedImpact) {
-          tracer.impactFadeUntil = trace.timeSeconds + impactHold;
-        }
-        m_activeTracers.push_back(tracer);
-      } else {
-        targetTracer->start = trace.start;
-        targetTracer->end = trace.end;
-        targetTracer->hasImpact = targetTracer->hasImpact || trace.confirmedImpact;
-        targetTracer->lastUpdatedAt = trace.timeSeconds;
-        if (trace.confirmedImpact) {
-          targetTracer->impactFadeUntil =
-              std::max(targetTracer->impactFadeUntil, trace.timeSeconds + impactHold);
-        }
-      }
-
-      m_lastTraceEventId = std::max(m_lastTraceEventId, trace.id);
-    }
-  } else {
-    m_activeTracers.clear();
-  }
-
+  m_tracers.Update(snapshot,s);
   if (s.showHitmarker) {
-    for (const auto &hit : snapshot.hitEvents) {
-      if (hit.id <= m_lastHitEventId) {
-        continue;
-      }
-
-      m_lastHitEventTime = hit.timeSeconds;
-      if (hit.shotId != 0) {
-        for (auto &activeTracer : m_activeTracers) {
-          if (activeTracer.shotId == hit.shotId) {
-            activeTracer.hitConfirmed = true;
-            activeTracer.lastUpdatedAt =
-                std::max(activeTracer.lastUpdatedAt, hit.timeSeconds);
-            activeTracer.impactFadeUntil =
-                std::max(activeTracer.impactFadeUntil, hit.timeSeconds + impactHold);
-            break;
-          }
-        }
-      }
-      m_lastHitEventId = std::max(m_lastHitEventId, hit.id);
+    for (const auto &hit:snapshot.hitEvents) {
+      if (hit.id<=m_lastHitEventId) continue;
+      if (hit.confirmedByServer&&std::isfinite(hit.timeSeconds)) m_lastHitEventTime=hit.timeSeconds;
+      m_lastHitEventId=std::max(m_lastHitEventId,hit.id);
     }
   } else {
-    m_lastHitEventTime = -100.0f;
-  }
-
-  m_activeTracers.erase(
-      std::remove_if(m_activeTracers.begin(), m_activeTracers.end(),
-                     [now](const ActiveTracer &tracer) {
-                       const float visibleUntil =
-                           std::max(tracer.expiresAt, tracer.impactFadeUntil);
-                       return visibleUntil > 0.0f && now >= visibleUntil;
-                     }),
-      m_activeTracers.end());
-
-  if (m_activeTracers.size() > 64) {
-    m_activeTracers.erase(m_activeTracers.begin(), m_activeTracers.end() - 64);
+    m_lastHitEventTime=-100;
   }
 }
 
-static bool ResolveTracerScreenPoints(
-    const SDK::Vector3 &start, const SDK::Vector3 &end,
-    const SDK::Matrix4x4 &viewMatrix, int screenWidth, int screenHeight,
-    SDK::Vector2 &screenStart, SDK::Vector2 &screenEnd) {
-  bool hasStart = Core::Math::WorldToScreen(start, screenStart, viewMatrix,
-                                            screenWidth, screenHeight);
-  bool hasEnd = Core::Math::WorldToScreen(end, screenEnd, viewMatrix,
-                                          screenWidth, screenHeight);
-
-  if (!hasStart) {
-    SDK::Vector3 visibleNear = end;
-    SDK::Vector3 invisibleFar = start;
-    SDK::Vector2 visiblePoint{};
-    bool foundVisible = hasEnd;
-    if (hasEnd) {
-      visiblePoint = screenEnd;
-    }
-
-    for (int i = 0; i < 16; ++i) {
-      const SDK::Vector3 mid = LerpVector(invisibleFar, visibleNear, 0.5f);
-      SDK::Vector2 projected{};
-      if (Core::Math::WorldToScreen(mid, projected, viewMatrix, screenWidth,
-                                    screenHeight)) {
-        visibleNear = mid;
-        visiblePoint = projected;
-        foundVisible = true;
-      } else {
-        invisibleFar = mid;
-      }
-    }
-
-    if (foundVisible) {
-      screenStart = visiblePoint;
-      hasStart = true;
-    }
-  }
-
-  if (!hasEnd) {
-    SDK::Vector2 visiblePoint{};
-    bool foundVisible = false;
-    SDK::Vector3 nearPoint = start;
-    SDK::Vector3 farPoint = end;
-
-    for (int i = 0; i < 12; ++i) {
-      SDK::Vector3 mid = LerpVector(nearPoint, farPoint, 0.5f);
-      SDK::Vector2 projected{};
-      if (Core::Math::WorldToScreen(mid, projected, viewMatrix, screenWidth,
-                                    screenHeight)) {
-        visiblePoint = projected;
-        nearPoint = mid;
-        foundVisible = true;
-      } else {
-        farPoint = mid;
-      }
-    }
-
-    if (!foundVisible) {
-      return false;
-    }
-    screenEnd = visiblePoint;
-    hasEnd = true;
-  }
-
-  return hasStart && hasEnd;
-}
-
-static void DrawImpactRing(Render::DrawList &drawList,
-                           const SDK::Vector3 &impactPosition,
-                           const SDK::Matrix4x4 &viewMatrix, int screenWidth,
-                           int screenHeight, const EspSnapshot &s,
-                           float alphaRatio) {
-  const int segments = 18;
-  const float radius = std::max(1.0f, s.bulletTracerImpactRadius);
-  float ringColor[4] = {s.bulletTracerImpactColor[0], s.bulletTracerImpactColor[1],
-                        s.bulletTracerImpactColor[2],
-                        s.bulletTracerImpactColor[3] * alphaRatio};
-
-  auto drawPlaneRing = [&](bool verticalPlane) {
-    SDK::Vector2 prev{};
-    bool hasPrev = false;
-    for (int i = 0; i <= segments; ++i) {
-      const float t = (static_cast<float>(i) / static_cast<float>(segments)) *
-                      6.2831853f;
-      SDK::Vector3 point = impactPosition;
-      if (verticalPlane) {
-        point.y += std::cos(t) * radius;
-        point.z += std::sin(t) * radius;
-      } else {
-        point.x += std::cos(t) * radius;
-        point.y += std::sin(t) * radius;
-      }
-
-      SDK::Vector2 projected{};
-      if (!Core::Math::WorldToScreen(point, projected, viewMatrix, screenWidth,
-                                     screenHeight)) {
-        hasPrev = false;
-        continue;
-      }
-
-      if (hasPrev) {
-        drawList.DrawLine(prev.x, prev.y, projected.x, projected.y, ringColor,
-                          s.bulletTracerImpactThickness);
-      }
-
-      prev = projected;
-      hasPrev = true;
-    }
-  };
-
-  drawPlaneRing(false);
-  drawPlaneRing(true);
-
-  SDK::Vector2 impactScreen{};
-  if (Core::Math::WorldToScreen(impactPosition, impactScreen, viewMatrix, screenWidth,
-                                screenHeight)) {
-    const float coreRadius = std::max(2.0f, s.bulletTracerImpactThickness + 1.5f);
-    const float haloRadius =
-        std::max(coreRadius + 3.0f, s.bulletTracerImpactRadius * 0.35f);
-    float haloColor[4] = {s.bulletTracerImpactColor[0], s.bulletTracerImpactColor[1],
-                          s.bulletTracerImpactColor[2],
-                          s.bulletTracerImpactColor[3] * alphaRatio * 0.28f};
-    float coreColor[4] = {s.bulletTracerImpactColor[0], s.bulletTracerImpactColor[1],
-                          s.bulletTracerImpactColor[2],
-                          s.bulletTracerImpactColor[3] * alphaRatio};
-    drawList.DrawCircle(impactScreen.x, impactScreen.y, haloRadius, haloColor, 20,
-                        coreRadius);
-    drawList.DrawCircle(impactScreen.x, impactScreen.y, coreRadius, coreColor, 16,
-                        std::max(1.0f, s.bulletTracerImpactThickness));
-  }
-}
-
-static void DrawBulletTracers(
-    Render::DrawList &drawList, const std::vector<Esp::ActiveTracer> &tracers,
-    const Core::GameSnapshot &snapshot,
-    const EspSnapshot &s, int screenWidth, int screenHeight) {
-  if (!s.showBulletTracers) {
-    return;
-  }
-
-  const float tracerLife = std::max(0.05f, s.bulletTracerLife);
-  const float now = snapshot.frameTimeSeconds;
-  for (const auto &tracer : tracers) {
-    const float beamEndTime =
-        tracer.expiresAt > 0.0f ? tracer.expiresAt : (tracer.createdAt + tracerLife);
-    const float beamAlphaRatio =
-        std::clamp((beamEndTime - now) / tracerLife, 0.0f, 1.0f);
-    if (beamAlphaRatio <= 0.0f) {
-      continue;
-    }
-
-    SDK::Vector2 screenStart{};
-    SDK::Vector2 screenEnd{};
-    if (!ResolveTracerScreenPoints(tracer.start, tracer.end, snapshot.viewMatrix,
-                                   screenWidth, screenHeight, screenStart,
-                                   screenEnd)) {
-      continue;
-    }
-
-    const float dx = screenEnd.x - screenStart.x;
-    const float dy = screenEnd.y - screenStart.y;
-    const float length = std::max(1.0f, std::sqrt(dx * dx + dy * dy));
-    const float nx = -dy / length;
-    const float ny = dx / length;
-    const float sideOffset = s.bulletTracerThickness * 1.2f;
-    const float hitBoost = tracer.hitConfirmed ? 1.15f : 1.0f;
-
-    float glowColor[4] = {s.bulletTracerColor[0], s.bulletTracerColor[1],
-                          s.bulletTracerColor[2],
-                          s.bulletTracerColor[3] * beamAlphaRatio * 0.30f * hitBoost};
-    float sideColor[4] = {s.bulletTracerColor[0], s.bulletTracerColor[1],
-                          s.bulletTracerColor[2],
-                          s.bulletTracerColor[3] * beamAlphaRatio * 0.18f * hitBoost};
-    float tracerColor[4] = {s.bulletTracerColor[0], s.bulletTracerColor[1],
-                            s.bulletTracerColor[2],
-                            s.bulletTracerColor[3] * beamAlphaRatio * hitBoost};
-
-    drawList.DrawLine(screenStart.x, screenStart.y, screenEnd.x, screenEnd.y,
-                      glowColor, s.bulletTracerThickness + 3.5f);
-    drawList.DrawLine(screenStart.x + nx * sideOffset,
-                      screenStart.y + ny * sideOffset, screenEnd.x + nx * sideOffset,
-                      screenEnd.y + ny * sideOffset, sideColor,
-                      s.bulletTracerThickness);
-    drawList.DrawLine(screenStart.x - nx * sideOffset,
-                      screenStart.y - ny * sideOffset, screenEnd.x - nx * sideOffset,
-                      screenEnd.y - ny * sideOffset, sideColor,
-                      s.bulletTracerThickness);
-    drawList.DrawLine(screenStart.x, screenStart.y, screenEnd.x, screenEnd.y,
-                      tracerColor, s.bulletTracerThickness);
-
-    if (tracer.hasImpact && tracer.impactFadeUntil > now) {
-      const float impactDuration =
-          std::max(0.05f, tracer.impactFadeUntil - tracer.lastUpdatedAt);
-      const float impactAlphaRatio = std::clamp(
-          (tracer.impactFadeUntil - now) / impactDuration, 0.0f, 1.0f);
-      DrawImpactRing(drawList, tracer.end, snapshot.viewMatrix, screenWidth,
-                     screenHeight, s,
-                     impactAlphaRatio * (tracer.hitConfirmed ? 1.10f : 1.0f));
-    }
-  }
-}
 
 static void DrawHitmarker(Render::DrawList &drawList, float lastHitEventTime,
                           float now, const EspSnapshot &s, int screenWidth,
@@ -606,7 +302,7 @@ static void DrawSkeleton(Render::DrawList &drawList, const SDK::Entity &player,
 
 void Esp::Render(const FeatureFrame &frame, Render::DrawList &drawList) {
   EspSnapshot s = SnapshotEsp(frame.settings.esp);
-  if (!s.enabled)
+  if (!s.enabled && !s.showBulletTracers && !s.showHitmarker)
     return;
 
   const bool anyActive = s.showBox || s.showHealth || s.showName ||
@@ -623,10 +319,11 @@ void Esp::Render(const FeatureFrame &frame, Render::DrawList &drawList) {
 
   const auto &game = frame.game;
 
-  DrawBulletTracers(drawList, m_activeTracers, game, s, screenWidth,
-                    screenHeight);
+  m_tracers.Render(drawList, game, frame.settings.esp, screenWidth, screenHeight);
   DrawHitmarker(drawList, m_lastHitEventTime, game.frameTimeSeconds, s,
                 screenWidth, screenHeight);
+
+  if (!s.enabled) return;
 
   const SDK::Matrix4x4 viewMatrix = game.viewMatrix;
   const auto &players = game.players;

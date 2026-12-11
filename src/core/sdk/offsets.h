@@ -30,6 +30,25 @@ struct OffsetSet {
   ptrdiff_t m_vecViewOffset = 0;
   ptrdiff_t m_flSimulationTime = 0;
 
+  // Optional cosmetic fields, acquired from the loaded client schema.
+  ptrdiff_t m_AttributeManager = 0;
+  ptrdiff_t m_Item = 0;
+  ptrdiff_t m_iItemDefinitionIndex = 0;
+  ptrdiff_t m_iItemIDHigh = 0;
+  ptrdiff_t m_nFallbackPaintKit = 0;
+  ptrdiff_t m_nFallbackSeed = 0;
+  ptrdiff_t m_flFallbackWear = 0;
+  ptrdiff_t m_nFallbackStatTrak = 0;
+  ptrdiff_t m_pWeaponServices = 0;
+  ptrdiff_t m_hMyWeapons = 0;
+  ptrdiff_t m_hActiveWeapon = 0;
+  ptrdiff_t m_nSubclassID = 0;
+  ptrdiff_t m_EconGloves = 0;
+  ptrdiff_t m_bNeedToReApplyGloves = 0;
+  ptrdiff_t m_bInitialized = 0;
+  ptrdiff_t m_iItemIDLow = 0;
+  ptrdiff_t m_iEntityQuality = 0;
+
   // -- Aimbot / Triggerbot --
   ptrdiff_t m_angEyeAngles = 0;
   ptrdiff_t m_aimPunchAngle = 0;
@@ -39,6 +58,21 @@ struct OffsetSet {
   ptrdiff_t m_angShootAngleHistory = 0;
   ptrdiff_t m_flRange = 0;
   ptrdiff_t m_pBulletServices = 0;
+  ptrdiff_t m_totalHitsOnServer = 0;
+
+  // Optional grenade fields: names resolved from the loaded schema, never fixed values.
+  ptrdiff_t dwGameEntitySystem = 0;
+  ptrdiff_t dwGameEntitySystem_highestEntityIndex = 0;
+  ptrdiff_t m_pEntity = 0;
+  ptrdiff_t m_designerName = 0;
+  ptrdiff_t m_vecAbsOrigin = 0;
+  ptrdiff_t m_flThrowStrength = 0;
+  ptrdiff_t m_bPinPulled = 0;
+  ptrdiff_t m_fThrowTime = 0;
+  ptrdiff_t m_flGrenadeSpawnTime = 0;
+  ptrdiff_t m_vInitialPosition = 0;
+  ptrdiff_t m_bExplodeEffectBegan = 0;
+  ptrdiff_t m_bSmokeEffectSpawned = 0;
 
   // -- Bomb --
   ptrdiff_t m_nBombSite = 0;

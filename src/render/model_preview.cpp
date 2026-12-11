@@ -34,9 +34,6 @@ using Bytes = std::span<const uint8_t>;
 
 constexpr std::streamoff kMaxFileSize = 64 * 1024 * 1024;
 constexpr size_t kMaxVertices = 1'500'000;
-constexpr UINT kTextureWidth = 280;
-constexpr UINT kTextureHeight = 520;
-constexpr float kAspect = static_cast<float>(kTextureWidth) / kTextureHeight;
 constexpr float kCameraDistance = 3.0f;
 constexpr float kCameraElevation = 0.22f;
 
@@ -54,8 +51,8 @@ std::filesystem::path FindAssetNearExecutable(const std::filesystem::path &relat
 }
 
 std::filesystem::path FindModelAsset(const std::filesystem::path &filename) {
-  return FindAssetNearExecutable(std::filesystem::path("assets/player_preview") /
-                                 filename);
+  const auto folder = filename.has_parent_path() ? "assets" : "assets/player_preview";
+  return FindAssetNearExecutable(std::filesystem::path(folder) / filename);
 }
 
 template <typename T> T Read(Bytes bytes, size_t offset) {
@@ -201,8 +198,13 @@ bool AppendMesh(const Json &doc, Bytes bin, const Json &mesh, const XMMATRIX &tr
     const auto positions = ReadAttribute(doc, bin, attributes, "POSITION", "VEC3");
     if (positions.count == 0) return false;
 
-    const size_t material = primitive.contains("material") ? primitive.at("material").get<size_t>() + 1 : 0;
-    if (material >= output.materials.size()) return false;
+    size_t material = 0;
+    if (const auto index = primitive.find("material"); index != primitive.end()) {
+      if (!index->is_number_integer() || *index < 0) return false;
+      const auto slot = index->get<uint64_t>();
+      if (slot >= output.materials.size() - 1) return false;
+      material = static_cast<size_t>(slot) + 1;
+    }
     const auto &surface = output.materials[material];
     const auto uv = ReadAttribute(doc, bin, attributes, "TEXCOORD_" + std::to_string(surface.texCoord), "VEC2");
     const auto normals = ReadAttribute(doc, bin, attributes, "NORMAL", "VEC3");
@@ -310,6 +312,7 @@ PreviewMesh LoadPreviewMesh(const std::filesystem::path &asset) {
 constexpr char kShader[] = R"(
 cbuffer Camera : register(b0) { row_major float4x4 viewProjection; };
 cbuffer Material : register(b1) { float4 colorFactor; float4 alphaSettings; };
+cbuffer Finish : register(b2) { float4 primary; float4 secondary; };
 Texture2D colorMap : register(t0);
 SamplerState colorSampler : register(s0);
 
@@ -335,6 +338,19 @@ float4 Pixel(PixelInput input) : SV_TARGET {
     float3 faceNormal = cross(ddx(input.position), ddy(input.position));
     float3 normal = normalize(dot(input.normal, input.normal) > 0.001 ? input.normal : faceNormal);
     float light = abs(dot(normal, normalize(float3(-0.45, 0.85, 0.60))));
+    if (secondary.w > 0) {
+        float band = saturate(0.5 + input.position.z * 0.43 + input.position.y * 0.8);
+        if (primary.w == 1) {
+            float wave = sin(input.position.z * 38 + input.position.y * 31 +
+                             2.3 * sin(input.position.x * 17 - input.position.z * 9));
+            band = smoothstep(-0.10, 0.16, wave);
+        } else if (primary.w == 2) {
+            band = smoothstep(0.43, 0.46, band);
+        }
+        float detail = dot(color.rgb, float3(0.2126, 0.7152, 0.0722));
+        float3 paint = lerp(primary.rgb, secondary.rgb, band) * (0.25 + 0.75 * sqrt(saturate(detail)));
+        color.rgb = lerp(color.rgb, paint, secondary.w);
+    }
     float3 linearColor = saturate(color.rgb * (0.56 + 0.44 * light));
     // ImGui samples the preview target as display RGB.
     float3 display = lerp(linearColor * 12.92, 1.055 * pow(linearColor, 1.0 / 2.4) - 0.055,
@@ -436,6 +452,7 @@ struct PreviewGraphics {
   ComPtr<ID3D11DeviceContext> commands;
   ComPtr<ID3D11Buffer> vertices;
   ComPtr<ID3D11Buffer> camera;
+  ComPtr<ID3D11Buffer> finish;
   ComPtr<ID3D11InputLayout> layout;
   ComPtr<ID3D11VertexShader> vertexShader;
   ComPtr<ID3D11PixelShader> pixelShader;
@@ -447,8 +464,16 @@ struct PreviewGraphics {
   std::vector<PreviewDraw> draws;
   std::vector<PreviewGpuMaterial> materials;
   float projectionHeight = 0.0f;
+  UINT width = 280;
+  UINT height = 520;
+  float aspect = 0.0f;
 
-  bool Init(ID3D11Device &device, PreviewMesh &mesh) {
+  bool Init(ID3D11Device &device, PreviewMesh &mesh, PreviewLayout layoutMode) {
+    if (layoutMode == PreviewLayout::Landscape) {
+      width = 720;
+      height = 400;
+    }
+    aspect = static_cast<float>(width) / height;
     ComPtr<ID3DBlob> vs, ps;
     if (FAILED(D3DCompile(kShader, sizeof(kShader) - 1, nullptr, nullptr, nullptr,
                           "Vertex", "vs_4_0", 0, 0, &vs, nullptr)) ||
@@ -473,6 +498,8 @@ struct PreviewGraphics {
     D3D11_BUFFER_DESC cameraDesc{};
     cameraDesc.ByteWidth = sizeof(XMFLOAT4X4);
     cameraDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    auto finishDesc = cameraDesc;
+    finishDesc.ByteWidth = sizeof(PreviewFinish);
     D3D11_RASTERIZER_DESC rasterDesc{};
     rasterDesc.FillMode = D3D11_FILL_SOLID;
     rasterDesc.CullMode = D3D11_CULL_NONE;
@@ -485,13 +512,14 @@ struct PreviewGraphics {
     samplerDesc.MaxLOD = D3D11_FLOAT32_MAX;
     if (FAILED(device.CreateBuffer(&vertexDesc, &content, &vertices)) ||
         FAILED(device.CreateBuffer(&cameraDesc, nullptr, &camera)) ||
+        FAILED(device.CreateBuffer(&finishDesc, nullptr, &finish)) ||
         FAILED(device.CreateRasterizerState(&rasterDesc, &rasterizer)) ||
         FAILED(device.CreateSamplerState(&samplerDesc, &colorSampler)) ||
         !UploadMaterials(device, mesh.materials, materials)) return false;
 
     D3D11_TEXTURE2D_DESC desc{};
-    desc.Width = kTextureWidth;
-    desc.Height = kTextureHeight;
+    desc.Width = width;
+    desc.Height = height;
     desc.MipLevels = desc.ArraySize = 1;
     desc.SampleDesc.Count = 1;
     desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -514,22 +542,22 @@ struct PreviewGraphics {
     }
     // Fit the model at every orbit angle so dragging keeps its apparent size stable.
     const float tiltedHalfHeight = halfHeight + radius * kCameraElevation / kCameraDistance;
-    projectionHeight = 2.16f * std::max(tiltedHalfHeight, radius / kAspect);
+    projectionHeight = 2.16f * std::max(tiltedHalfHeight, radius / aspect);
     draws = mesh.draws;
     return true;
   }
 
-  bool RenderImage(ID3D11Device &device, float yaw) {
+  bool RenderImage(ID3D11Device &device, float yaw, const PreviewFinish &style) {
     const auto eye = XMVectorSet(kCameraDistance * std::sin(yaw), kCameraElevation,
                                  kCameraDistance * std::cos(yaw), 1.0f);
     const auto view = XMMatrixLookAtRH(eye, XMVectorZero(), XMVectorSet(0, 1, 0, 0));
-    const auto projection = XMMatrixOrthographicRH(projectionHeight * kAspect, projectionHeight,
+    const auto projection = XMMatrixOrthographicRH(projectionHeight * aspect, projectionHeight,
                                                   0.1f, 10.0f);
     XMFLOAT4X4 viewProjection;
     XMStoreFloat4x4(&viewProjection, view * projection);
 
     constexpr float clear[4] = {};
-    constexpr D3D11_VIEWPORT viewport{0, 0, kTextureWidth, kTextureHeight, 0, 1};
+    const D3D11_VIEWPORT viewport{0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
     constexpr UINT stride = sizeof(PreviewVertex), offset = 0;
     commands->OMSetRenderTargets(1, color.GetAddressOf(), depth.Get());
     commands->ClearRenderTargetView(color.Get(), clear);
@@ -544,6 +572,8 @@ struct PreviewGraphics {
     commands->UpdateSubresource(camera.Get(), 0, nullptr, &viewProjection, 0, 0);
     commands->PSSetShader(pixelShader.Get(), nullptr, 0);
     commands->PSSetSamplers(0, 1, colorSampler.GetAddressOf());
+    commands->PSSetConstantBuffers(2, 1, finish.GetAddressOf());
+    commands->UpdateSubresource(finish.Get(), 0, nullptr, &style, 0, 0);
     for (const auto &draw : draws) {
       const auto &material = materials[draw.material];
       commands->PSSetShaderResources(0, 1, material.color.GetAddressOf());
@@ -577,8 +607,12 @@ std::vector<PreviewAgent> LoadPreviewAgents() {
     if (doc.value("version", 0) != 1 || !entries.is_array()) return {};
     agents.reserve(entries.size());
     for (const auto &entry : entries) {
-      PreviewAgent agent{entry.at("name").get<std::string>(), entry.at("side").get<std::string>(),
-                         entry.at("file").get<std::string>()};
+      const auto name = entry.find("name");
+      const auto side = entry.find("side");
+      const auto file = entry.find("file");
+      if (name == entry.end() || !name->is_string() || side == entry.end() || !side->is_string() ||
+          file == entry.end() || !file->is_string()) continue;
+      PreviewAgent agent{name->get<std::string>(), side->get<std::string>(), file->get<std::string>()};
       if (agent.name.empty() || (agent.side != "CT" && agent.side != "T") || agent.file.has_root_path() ||
           agent.file.has_parent_path() || agent.file.extension() != ".glb") continue;
       std::error_code error;
@@ -601,36 +635,44 @@ struct ModelPreview::Impl {
   bool ready = false;
   bool rendered = false;
   float lastYaw = 0.0f;
+  PreviewFinish lastFinish;
 
-  ID3D11ShaderResourceView *Texture(ID3D11Device &currentDevice, float yaw) {
+  ID3D11ShaderResourceView *Texture(ID3D11Device &currentDevice, PreviewLayout layoutMode,
+                                    float yaw, const PreviewFinish &finish) {
     if (device.Get() != &currentDevice) {
       device = &currentDevice;
       graphics = {};
-      ready = !mesh.vertices.empty() && graphics.Init(currentDevice, mesh);
+      ready = !mesh.vertices.empty() && graphics.Init(currentDevice, mesh, layoutMode);
       rendered = false;
     }
     if (!ready) return nullptr;
-    if (!rendered || lastYaw != yaw) {
-      if (!graphics.RenderImage(currentDevice, yaw)) return nullptr;
+    if (!rendered || lastYaw != yaw || lastFinish != finish) {
+      if (!graphics.RenderImage(currentDevice, yaw, finish)) return nullptr;
       rendered = true;
       lastYaw = yaw;
+      lastFinish = finish;
     }
     return graphics.image.Get();
   }
 };
 
-ModelPreview::ModelPreview(std::filesystem::path filename) : filename_(std::move(filename)) {}
+ModelPreview::ModelPreview(std::filesystem::path filename, PreviewLayout layout)
+    : filename_(std::move(filename)), layout_(layout) { ResetOrbit(); }
 ModelPreview::~ModelPreview() = default;
 
 bool ModelPreview::Draw(ID3D11Device &device, ImDrawList &draw, ImVec2 min, ImVec2 max,
-                        float dragDeltaX) {
-  if (!impl_) impl_ = std::make_unique<Impl>(filename_);
+                        float dragDeltaX, const PreviewFinish &finish) {
   yaw_ = std::remainder(yaw_ - dragDeltaX * 0.012f, XM_2PI);
-  auto *texture = impl_->Texture(device, yaw_);
+  auto *texture = Render(device, finish);
   if (!texture) return false;
 
   draw.AddImage(reinterpret_cast<ImTextureID>(texture), min, max);
   return true;
+}
+
+ID3D11ShaderResourceView *ModelPreview::Render(ID3D11Device &device, const PreviewFinish &finish) {
+  if (!impl_) impl_ = std::make_unique<Impl>(filename_);
+  return impl_->Texture(device, layout_, yaw_, finish);
 }
 
 void ModelPreview::Select(std::filesystem::path filename) {
@@ -640,5 +682,7 @@ void ModelPreview::Select(std::filesystem::path filename) {
 }
 
 void ModelPreview::Reset() { impl_.reset(); }
+
+void ModelPreview::ResetOrbit() { yaw_ = layout_ == PreviewLayout::Landscape ? 1.36f : 0.48f; }
 
 } // namespace Render
