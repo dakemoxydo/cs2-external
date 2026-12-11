@@ -260,7 +260,7 @@ Do not silently enable cosmetic modes when working on unrelated features.
 | [cosmetic_catalog.h](../src/features/skins/cosmetic_catalog.h) | Catalog interface | Validate local metadata, definitions and image references |
 
 Detailed ABI/call sequences and exact-client static provenance already live in
-[skin-methods.md](skin-methods.md), [glove-application.md](glove-application.md)
+[skin-methods.md](skin-methods.md) (including glove evidence)
 and [skins-main-thread-2000952.md](skins-main-thread-2000952.md). Keep them linked
 rather than duplicating native signatures/RVAs here. A returned native call and
 attribute readback do not establish rendered acceptance. The recorded user
@@ -309,11 +309,20 @@ but cannot replace a live alignment or server-outcome observation.
 
 ## Safe continuation checklist
 
-Read `git status --short` and the affected sources before editing; the workspace
-contains substantial pre-existing changes. Do not reset unrelated work. Keep
+Read `git status --short` and the affected sources before editing; preserve unrelated work and verify the current branch before committing. Keep
 acquisition, prediction and drawing separate; invalidate stale data explicitly.
 Preserve resources until their asynchronous consumers finish, including failure
 and shutdown paths. Add new implementations to CMake, connect config and entry
 points, then verify reachable behavior. Update this guide and the relevant
 feature report when method contracts change. Record what was actually tested
 in [HANDOFF.md](HANDOFF.md), including missing live prerequisites.
+
+## Asset-independent test and map maintenance
+
+The HUD regression creates/removes its own PID-specific synthetic map; Mirage
+and the local game-derived asset pack are not CI prerequisites. The shared
+`tests/physics_glb_fixture.h` also supplies parser/clip fixtures. Python 3.10+
+is required when building tests; the new packer checks use only its standard
+library. `cs2overlay.map_packer` invokes the production C++ loader comparator
+as an independent check of generated GLBs. See [assets.md](assets.md) for the
+packing workflow, preserved geometry contract and source/installed resources.

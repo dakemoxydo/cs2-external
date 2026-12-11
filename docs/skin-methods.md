@@ -1,13 +1,40 @@
 # Cosmetic application methods
 
 Recorded on 2026-12-12. This is the current implementation map for the
-[skin library](skin-library.md), including knives, weapon finishes, agents and
+[catalog and workflow](#catalog-and-workflow), including knives, weapon finishes, agents and
 gloves. It records the methods behind the connected feature and the evidence
 for them. Earlier Butterfly-only reports remain historical evidence.
 
 observed: the user confirmed Butterfly model replacement after the stock-token
 fix. The recorded local suite passed 23/23 checks. Neither observation establishes
 visual acceptance of every catalog item. See [verification](#verification).
+
+## Catalog and workflow
+
+The offline browser has search, weapon/team and rarity filters, favorites and
+wear/seed/StatTrak controls where supported. Select a card, edit its draft, then
+Apply. Hold a gun while changing a knife model; agents and gloves wait for a
+living T/CT pawn. Save loadouts in Settings > Profiles. Disabling a mode stops
+new operations; it does not restore already changed game objects.
+
+| Category | Entries | Supported definitions |
+| --- | ---: | --- |
+| Weapons | 1,456 | 35 firearms |
+| Knives | 696 | 20 knife models, including Original/phase variants |
+| Agents | 63 | Independent T/CT selections |
+| Gloves | 94 | Eight glove types |
+
+`assets/cosmetics/catalog.json` records the imported source SHA-256 values.
+All 2,309 local PNGs are 384x256; the overlay performs no downloads. Keep the
+source license and image ownership notice beside the catalog. Coverage is
+relative to this snapshot. Regenerate through
+`python scripts/import_cosmetic_catalog.py --images -1`; cached metadata lives
+in `build/catalog-source`. The generated definition header preserves legacy
+profile slots. The WIC/DX11 image cache permits 96 textures and three decodes per
+frame, retains images referenced by the frame and clears on renderer teardown.
+Missing assets display an explicit state. Narrow menus stack detail settings
+below the card grid. The retained `--self-test-skins` checks an older artistic
+3D preview, not this native application path.
 
 ## Selection, persistence and dispatch
 
@@ -199,7 +226,7 @@ health and the captured definition/initialized state before mutation. It then:
 3. Sets initialized true and `m_bNeedToReApplyGloves` at pawn + `0x179D` to one.
 
 observed: the exact DLL's schema and decoded flag readers/writers are retained
-in `build/glove-field-inspection.json`. The [glove evidence table](glove-application.md#evidence)
+in `build/glove-field-inspection.json`. The [glove evidence table](#glove-evidence)
 records field RVAs and native refresh references. No unverified viewmodel-event
 invalidation or arbitrary account ID was imported from older references.
 
@@ -207,6 +234,25 @@ Readback checks definition, initialized state, IDs, quality and native
 attributes 6/7/8. The game may have consumed the refresh flag already, so zero
 after completion is acceptable. A matching item is not rewritten. All 94
 catalog finishes map to the eight supported glove definitions.
+
+## Glove evidence
+
+| Symbol | Object-relative offset | Field record RVA |
+| --- | ---: | ---: |
+| C_CSPlayerPawn::m_EconGloves | 0x17A0 | 0x2234000 |
+| C_CSPlayerPawn::m_bNeedToReApplyGloves | 0x179D | 0x2233FE0 |
+| C_EconItemView::m_iItemDefinitionIndex | 0x1BA | 0x2250D00 |
+| C_EconItemView::m_iEntityQuality | 0x1BC | 0x2250D20 |
+| C_EconItemView::m_iItemIDHigh | 0x1D0 | 0x2250D80 |
+| C_EconItemView::m_iItemIDLow | 0x1D4 | 0x2250DA0 |
+| C_EconItemView::m_bInitialized | 0x1E8 | 0x2250E00 |
+
+observed: disassembly from PE unwind function boundaries finds a write of one
+to the refresh flag at RVA 0x7988B0 following an embedded-item copy, a flag check
+at 0xC60987 and a clearing write at 0xC60A39. The read-only inspector records
+12 instruction references with surrounding instructions. These observations
+establish that this client consumes the flag; they do not establish that a
+particular selected resource was rendered.
 
 ## Failure handling
 
@@ -230,6 +276,20 @@ An error pauses the shared queue, so no second operation bypasses a failed one.
 There is no automatic scalar fallback, executable client patch or partial
 rollback after native calls. Recreating the item/player is the documented
 recovery for unknown cosmetic state after a mutating call.
+
+## Reference provenance
+
+The supplied FemboyChanger source archive had SHA-256
+`D46A4E8CC955297886EFFB2F26BD38836988AA1D702A23D8CA2C5597AD361297`.
+It supplied the item-data/model-path interface lead (vtable slots 16 and 7),
+not current-client compatibility. No license file was present; its programs
+were not executed. The project owns its bounded integration. The retained
+[current-client evidence](skins-main-thread-2000952.md) records independently
+recovered bindings. Native-attribute reference revision
+`1acbef8f711818326a402ca25142534cbf89017e` supplied an embedded-glove/setter lead;
+its unverified viewmodel-event invalidation and arbitrary account ID were not
+imported. Original historical reports remain available in Git at commit
+`b1eebfb`; their earlier bindings and missing-integration claims are superseded.
 
 ## Verification
 
@@ -261,10 +321,9 @@ client compatible. The build uses C++20/x64/MSVC and the project's existing
 CMake configuration. Run the installed app through
 `build/Release/GenesisLauncher.exe`.
 
-Documentation update: complete. Documentation link/symbol review is separate
-from the recorded build. This documentation-only change does not constitute a
-new build, installation or game run. Game-side observation of new finishes,
-agents/gloves, individual HUD/animation cases and lifecycle transitions remains
-not run. The [existing user confirmation](skins-main-thread-2000952.md#user-run-result-on-2026-12-12)
-remains scoped to Butterfly model replacement. A client update requires fresh
-binding/schema evidence and repeated affected checks.
+The retained build records describe their own milestones. Current maintenance
+results live in [HANDOFF.md](HANDOFF.md). New cosmetic game-side observation,
+individual HUD/animation cases and lifecycle transitions remain not run. The
+[user confirmation](skins-main-thread-2000952.md#user-run-result-on-2026-12-12)
+is scoped to Butterfly replacement. Client updates require fresh schema/binding
+evidence and affected checks.

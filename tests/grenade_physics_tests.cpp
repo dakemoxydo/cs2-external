@@ -1,4 +1,5 @@
 #include "core/world/map_geometry.h"
+#include "physics_glb_fixture.h"
 #include "core/world/collision_world.h"
 #include "core/world/vector_math.h"
 #include "features/grenades/prediction.h"
@@ -19,26 +20,7 @@ MapGeometry Floor(float height=0) {
   return {{-10000,-10000,height,10000,-10000,height,10000,10000,height,-10000,10000,height},
           {0,1,2,0,2,3},{},{}};
 }
-void Put32(std::ofstream &file,uint32_t value) { file.write(reinterpret_cast<const char*>(&value),4); }
-void WriteFixture(const std::filesystem::path &path,bool badIndex=false,bool badView=false) {
-  using J=nlohmann::json;
-  const std::vector<float> positions{0,0,0,10,0,0,0,10,0};
-  const std::vector<uint16_t> indices{0,1,static_cast<uint16_t>(badIndex ? 3 : 2)};
-  J j={{"asset",{{"version","2.0"}}},{"buffers",J::array({{{"byteLength",44}}})},
-       {"bufferViews",J::array({{{"buffer",0},{"byteLength",badView ? 500 : 36}},{{"buffer",0},{"byteOffset",36},{"byteLength",6}}})},
-       {"accessors",J::array({{{"bufferView",0},{"componentType",5126},{"count",3},{"type","VEC3"}},
-                              {{"bufferView",1},{"componentType",5123},{"count",3},{"type","SCALAR"}}})}};
-  j["meshes"]=J::array();
-  for (const char *name:{"physics_group","physics_playerclip","physics_grenadeclip"})
-    j["meshes"].push_back({{"name",name},{"primitives",J::array({{{"attributes",{{"POSITION",0}}},{"indices",1}}})}});
-  auto json=j.dump(); while (json.size()%4) json+=' ';
-  std::ofstream file(path,std::ios::binary);
-  Put32(file,0x46546c67); Put32(file,2); Put32(file,static_cast<uint32_t>(28+json.size()+44));
-  Put32(file,static_cast<uint32_t>(json.size())); Put32(file,0x4e4f534a); file.write(json.data(),json.size());
-  Put32(file,44); Put32(file,0x004e4942);
-  file.write(reinterpret_cast<const char*>(positions.data()),36);
-  file.write(reinterpret_cast<const char*>(indices.data()),6); file.put(0); file.put(0);
-}
+using TestSupport::WritePhysicsGlb;
 }
 int main(int argc,char **argv) try {
   if (argc==2) {
@@ -100,12 +82,12 @@ int main(int argc,char **argv) try {
   const auto fixture=std::filesystem::current_path()/"grenade-geometry-fixture.glb";
   struct Cleanup { std::filesystem::path path; ~Cleanup(){std::error_code ec;std::filesystem::remove(path,ec);} } cleanup{fixture};
   MapGeometry geometry; std::string error;
-  WriteFixture(fixture);
+  WritePhysicsGlb(fixture);
   Require(LoadPhysicsGlb(fixture,GeometryPurpose::Visibility,geometry,error)&&geometry.indices.size()==3,"Visibility clip filtering failed");
   Require(LoadPhysicsGlb(fixture,GeometryPurpose::Grenades,geometry,error)&&geometry.indices.size()==6,"Grenadeclip not retained");
-  WriteFixture(fixture,true);
+  WritePhysicsGlb(fixture,true);
   Require(!LoadPhysicsGlb(fixture,GeometryPurpose::Grenades,geometry,error)&&geometry.vertices.empty(),"Cross-primitive invalid index accepted");
-  WriteFixture(fixture,false,true); Require(!LoadPhysicsGlb(fixture,GeometryPurpose::Grenades,geometry,error),"Invalid buffer view accepted");
+  WritePhysicsGlb(fixture,false,true); Require(!LoadPhysicsGlb(fixture,GeometryPurpose::Grenades,geometry,error),"Invalid buffer view accepted");
   { std::ofstream f(fixture); f<<"truncated"; }
   Require(!LoadPhysicsGlb(fixture,GeometryPurpose::Grenades,geometry,error),"Truncated GLB accepted");
   Require(FindMapAsset("../escape").empty(),"Unsafe map name accepted");

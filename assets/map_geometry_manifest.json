@@ -1,0 +1,240 @@
+{
+  "format": "cs2overlay.physics-packing.v1",
+  "native_comparison": "passed for 26 maps and both purposes",
+  "maps": [
+    {
+      "file": "ar_baggage_physics.glb",
+      "original_bytes": 32329480,
+      "packed_bytes": 14209140,
+      "original_sha256": "eef9b4c03d757635657cbfe997da2653eaa87cf1645e56cdb7c600bf0db44411",
+      "packed_sha256": "161b523c00351b1775dcdf1e51ebe8f7a4123b5bc3031b3273cf6df0440b05bf",
+      "geometry_sha256": "6f0b545e4564cb626c29337102b2aa9d3a7d0a4bba5710d5a309246f8ac069f4",
+      "geometry_check": "passed"
+    },
+    {
+      "file": "ar_pool_day_physics.glb",
+      "original_bytes": 27598260,
+      "packed_bytes": 12079052,
+      "original_sha256": "37eae86ecd67eae83a3a4a2548ee67890fa80f96c50431d08290de8f45835e48",
+      "packed_sha256": "658e234aa8acd851c01ee6948751aa50183755e7014be57428903dc86a76f1d5",
+      "geometry_sha256": "632bde01f0077a3ae76f06e4b65ec8b82fb27023c86267365ed763b541a30197",
+      "geometry_check": "passed"
+    },
+    {
+      "file": "ar_shoots_night_physics.glb",
+      "original_bytes": 87402416,
+      "packed_bytes": 38797400,
+      "original_sha256": "7afe905993268e89baa6c1bcc098619efa9984a0885376c6c470e80771fd4bd0",
+      "packed_sha256": "5efdcf4d38b581ba0412b7007a7eedfdc4da81e0cff3fecca06a5c894d590b3b",
+      "geometry_sha256": "015ad12a2c8d3312cd8204d8c3a4a9d283494ff44ca98f2ad47fd7be9fb9753e",
+      "geometry_check": "passed"
+    },
+    {
+      "file": "ar_shoots_physics.glb",
+      "original_bytes": 87208792,
+      "packed_bytes": 38711248,
+      "original_sha256": "c5a26fdb3c2028df136e7786ae0dc6626e4d281c097f575739ae9e338b2dfaf2",
+      "packed_sha256": "b11d3bd301cf3845a31196ca2e9474254898645dcb8318e49bfa7b98827a413f",
+      "geometry_sha256": "680a873e1be4ad7b0443449e2ad299db619ca50660605532f9d733857721c5c9",
+      "geometry_check": "passed"
+    },
+    {
+      "file": "cs_italy_physics.glb",
+      "original_bytes": 141930968,
+      "packed_bytes": 62727760,
+      "original_sha256": "4a51191b24159e0ef85f38798e3b84871a9cc118833cb7dd2d47fc189819feff",
+      "packed_sha256": "d90cba814785e419a8b8de84e1a38be6c2fda944502ac0ecb29f0e09ac1671ce",
+      "geometry_sha256": "ae140439719c04a4072979f127a79754dcaa6ab9498dea9099c91b58ef6dadb4",
+      "geometry_check": "passed"
+    },
+    {
+      "file": "cs_office_physics.glb",
+      "original_bytes": 11637324,
+      "packed_bytes": 5064464,
+      "original_sha256": "8856a5c698f18346d9692fefb6b434cacc3a81b36fbcd68f2f79181273a35ab2",
+      "packed_sha256": "1fc6ce9fba9da956d6ca58b89bdacf7f6e0d0c5db5edd574a014c5ad96e22f3c",
+      "geometry_sha256": "9769c4c819cc04bf82b6d0875a89c0903200991e1d6183aa6ae9b08703159f9d",
+      "geometry_check": "passed"
+    },
+    {
+      "file": "de_ancient_night_physics.glb",
+      "original_bytes": 105167016,
+      "packed_bytes": 46643936,
+      "original_sha256": "783d08cc1a97a3410e48fb6ae2c28a97f829c06dde9349b28cad964af522bdd1",
+      "packed_sha256": "c87a320edba0cae4a690d3339e5047877b8c6ebe1d04db512cd336d15b081658",
+      "geometry_sha256": "2e30adeb7c465374a80ad04f60b96c65d0c176ed359f69c68ac71a62b9663f3b",
+      "geometry_check": "passed"
+    },
+    {
+      "file": "de_ancient_physics.glb",
+      "original_bytes": 104355356,
+      "packed_bytes": 46282552,
+      "original_sha256": "a282da0c64d49374d6c572b522b04edef3ddd6e4e38305d3ab360e6209ba3f9d",
+      "packed_sha256": "073cb7d30a20c2f1f5bcbd4650e53d152848541c5099750072d091b4cb6792b9",
+      "geometry_sha256": "17c76e48bfe3a143795be59b9df8b90d7bc0938c385fab08383ade5b8412b5f9",
+      "geometry_check": "passed"
+    },
+    {
+      "file": "de_anubis_physics.glb",
+      "original_bytes": 78019668,
+      "packed_bytes": 34458204,
+      "original_sha256": "33d9caa9607be1fa177ad8625ba9e1a00dcd70004a4ac46390871ed9caee993f",
+      "packed_sha256": "7935dba62ed08a87c12069946d1ee31eb2dbf6ebbcaa9fbecea6c451329c2f0c",
+      "geometry_sha256": "4bc8c24ccc9e9705d56912d4966d8d4548c4cea1b2fad2800026093182f23810",
+      "geometry_check": "passed"
+    },
+    {
+      "file": "de_cache_physics.glb",
+      "original_bytes": 175964348,
+      "packed_bytes": 78028072,
+      "original_sha256": "93986145bbc34521a3a9447c1e38fdc09e05f4240720684da3dfff47c65978ee",
+      "packed_sha256": "51fcbad23c18e8db1fdae5b39a38d7e588161826a4058faa1c4e0ab5b7e5749a",
+      "geometry_sha256": "21e8dc6eb32625b1352d4a838b27e6214929628693a1c609d67e03d9111d90db",
+      "geometry_check": "passed"
+    },
+    {
+      "file": "de_cbble_physics.glb",
+      "original_bytes": 137276200,
+      "packed_bytes": 60861808,
+      "original_sha256": "849a9eb64fb18c3467120159e7034943c4186d45342cc16a8ecaeeeb14421637",
+      "packed_sha256": "b628334a9976cd1013e70bb0f19bad13583075e648effbf2dca07116d552f92f",
+      "geometry_sha256": "c3ef10427906cb876027c3205083364cc620d9c48e7960582934f01627a669ff",
+      "geometry_check": "passed"
+    },
+    {
+      "file": "de_debris_physics.glb",
+      "original_bytes": 63149632,
+      "packed_bytes": 27848084,
+      "original_sha256": "4cc7e12ae3591a8619e19a4e565fc360670a5400ad1c6ce7780175d9d79a24a4",
+      "packed_sha256": "902ab02753692ff1a39b7818c83e5e9bd026679363e61dd66618677a0117f504",
+      "geometry_sha256": "3540dc28f1fd1f1f20087e874eddb9edfc3890658c68bfcbbd795d51df963976",
+      "geometry_check": "passed"
+    },
+    {
+      "file": "de_dust2_physics.glb",
+      "original_bytes": 46246188,
+      "packed_bytes": 20091064,
+      "original_sha256": "824113f5ab4e2c1003895e4eb23b2d030e6e4dd091181df60c4adb01b7ad1c24",
+      "packed_sha256": "1bd6e2e8da503af9a821b28704f39aca777068aeb0210308eb2fe4f92ae67769",
+      "geometry_sha256": "5f4eba8647c5f6b41925d3fdaf298553812503b35b21e32c67426028532981be",
+      "geometry_check": "passed"
+    },
+    {
+      "file": "de_eldorado_physics.glb",
+      "original_bytes": 112207420,
+      "packed_bytes": 49736728,
+      "original_sha256": "699c56696c009244160d44b715b110e2eedc7bc7e92a06c8ec2107c44de5552c",
+      "packed_sha256": "7ef86b445919d162cdbca4b37fe0874b49ff8445281bde37832c001bcb9b135c",
+      "geometry_sha256": "d6ae1982e58425e7cdfab5d0b552d625222c949c4fbb2fefc64576ce8b2c8864",
+      "geometry_check": "passed"
+    },
+    {
+      "file": "de_inferno_physics.glb",
+      "original_bytes": 294567940,
+      "packed_bytes": 130528892,
+      "original_sha256": "d3048e6ff6dc5dfa85a46d86506241ceed404197befb860a6e94fd4514f98c02",
+      "packed_sha256": "2ac33d7a0100a4212f981f98585c5164ff16a434d9470b498f81db4e9fdb9f62",
+      "geometry_sha256": "18c2dffedcfa63cded28f4df1a60bb410398d3c7c1ad0713e680012dc186f1bd",
+      "geometry_check": "passed"
+    },
+    {
+      "file": "de_mirage_physics.glb",
+      "original_bytes": 14146496,
+      "packed_bytes": 6141092,
+      "original_sha256": "90a6379d36a086bc7cbd3abde1a488ac4d7fbfaead61dccb43928718d633672e",
+      "packed_sha256": "2bb473b9f97caf4b81ba372ee0d52a0bc2a86f9f7a87682b9e100b9fbd5aa9a8",
+      "geometry_sha256": "6df4feb4ba0b320fe12dc3f333cd1b0d78e5b302feee10ec549fa8ba105fafe3",
+      "geometry_check": "passed"
+    },
+    {
+      "file": "de_nuke_physics.glb",
+      "original_bytes": 20346584,
+      "packed_bytes": 8836248,
+      "original_sha256": "c6b33961d719839f6b95c3a31f453fab4a8ce00581a0ea4bc7ae6c6722b261e1",
+      "packed_sha256": "6dd18d9bd77bbed26e01f9dad09984dee585ef1f6c2da3fbfdbcfdb2013229a7",
+      "geometry_sha256": "3cdbd62329de5d6ab0f13fd79ae913d5a8b9fc7ff2cf33ed65cc8ff537f62bc2",
+      "geometry_check": "passed"
+    },
+    {
+      "file": "de_overpass_physics.glb",
+      "original_bytes": 106441628,
+      "packed_bytes": 47153660,
+      "original_sha256": "2e77f2e6e002889ec82a2d619a09d8ea5edef733a66e7ebf4498e7d0b64e60f9",
+      "packed_sha256": "bdaa0a500031c463ac355fbc4a3da3fb2e781350b9cc2d7db378970edd709cdf",
+      "geometry_sha256": "efb74893cadde05fae48f49eca376591dbaf6c7b6d1ff520383063adf4c7e23b",
+      "geometry_check": "passed"
+    },
+    {
+      "file": "de_poseidon_physics.glb",
+      "original_bytes": 54698480,
+      "packed_bytes": 24047036,
+      "original_sha256": "3cc30cdfd3f28044d3fa28d3f8c672019075b1d0f1463ca89616303f65829e7f",
+      "packed_sha256": "e886325dd28875e96221142318ca09075efe40d966fc2b6bc507060702aac19c",
+      "geometry_sha256": "21dc42d612c5d0488553eb6de61cb74076ba92fb433ffb9a3f71ddd11ad1eb04",
+      "geometry_check": "passed"
+    },
+    {
+      "file": "de_train_physics.glb",
+      "original_bytes": 169326028,
+      "packed_bytes": 74856140,
+      "original_sha256": "4f7e4f9b56d447b21495c16c9cab7db251896ac498c21a1e68e478348a95ff6c",
+      "packed_sha256": "8890490164e5b70c638df0a421846713628e6ef3d45c6a8e9764b90709763254",
+      "geometry_sha256": "ff04096f5d81b718cac4d9a16ec816e6064c34c5ede6ad70c8cac3498021a226",
+      "geometry_check": "passed"
+    },
+    {
+      "file": "de_vertigo_physics.glb",
+      "original_bytes": 22284804,
+      "packed_bytes": 9633856,
+      "original_sha256": "35d1d7cc687288a66a4e86add3010047440d8055ae149b14db54e290b68a77b6",
+      "packed_sha256": "3b34f485c8a30b0110d7b2a100f2989cf2a76a62f9f0e4004a56f64beae8b74d",
+      "geometry_sha256": "228170ad9c9a2e28141b0e68979b7a8db34c49836992c0a73ed97acea4b8a162",
+      "geometry_check": "passed"
+    },
+    {
+      "file": "lobby_mapveto_physics.glb",
+      "original_bytes": 1860496,
+      "packed_bytes": 773264,
+      "original_sha256": "ca4f5897e899d1ae798036426dec9cff699d8ecaeb78289fce2b68196919ee08",
+      "packed_sha256": "d0d5df37201b94eea206ff550e48946e73eb9cca8d8fc0290e9046b62597fbcc",
+      "geometry_sha256": "d1905e35566e42cf8ab8e0b02ccf623d0840930d093b00eb345b47757c11b4fc",
+      "geometry_check": "passed"
+    },
+    {
+      "file": "rush_001_physics.glb",
+      "original_bytes": 479193616,
+      "packed_bytes": 212626548,
+      "original_sha256": "822a58a6c4d10993ed2b77c986e279eedbe97497453f7179788a826e098e859f",
+      "packed_sha256": "132ed178a1dcbaecee67b3045d98f5268507cc246a95dadea6155a17ea8c1da6",
+      "geometry_sha256": "465713811eb824059ba31eb839601c0f328a44944b9b6c5f4943ff7136f7c746",
+      "geometry_check": "passed"
+    },
+    {
+      "file": "workshop_preview_ancient_physics.glb",
+      "original_bytes": 19428740,
+      "packed_bytes": 8541776,
+      "original_sha256": "47d77675ab9582b85afd136c185a550b81c346abca9ded0f2a1f3550e3fefb72",
+      "packed_sha256": "ace67bc82318165a83f10b7e45f0d6ea7bbb66853aea88383e1cf4328d346394",
+      "geometry_sha256": "de262674d7d213fa839fc3728b55f86670df604133df2cdad2cbfd17ce4c2d9d",
+      "geometry_check": "passed"
+    },
+    {
+      "file": "workshop_preview_dust2_physics.glb",
+      "original_bytes": 6164240,
+      "packed_bytes": 2630908,
+      "original_sha256": "e0327558b0982d809eec0ff3ec3d4116330295be691c04ee0a70e31318a81c6b",
+      "packed_sha256": "7669cb0990ce24cf354e1f151667c3f217e7145f7d6f9ec7d13763261e080d0b",
+      "geometry_sha256": "8228635a5ca3d1a5cdaeb9597ddf60016741e363ee909a81d263f5c94c777e7a",
+      "geometry_check": "passed"
+    },
+    {
+      "file": "workshop_preview_inferno_physics.glb",
+      "original_bytes": 73039120,
+      "packed_bytes": 32334812,
+      "original_sha256": "a8b2f95f44bab22999d8544f6d0df76045ee1404744d328d29f70e3b3389efa3",
+      "packed_sha256": "b4891e43b715f56c91d42352adbba2b84f857475f617f555650dae8fbcc0ac49",
+      "geometry_sha256": "fd360d72ad4510367d0d2e427b78fe98b07d4a9e547bec0db6ca8b3fc1982398",
+      "geometry_check": "passed"
+    }
+  ]
+}

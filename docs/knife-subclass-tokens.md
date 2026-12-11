@@ -13,7 +13,7 @@ numeric `59` token, `1058568214`, for that definition. This caused an otherwise
 recognized holstered T knife to pause before dispatching its model operation.
 Hash calculation follows the [original MurmurHash2 implementation](https://raw.githubusercontent.com/aappleby/smhasher/master/src/MurmurHash2.cpp).
 The seed was already documented in this project's `knife_inventory.h` and
-`forum_findings.md`; no new schema offset or native binding was inferred.
+the historical forum snapshot retained in Git at `b1eebfb`; no new schema offset or native binding was inferred.
 
 | Symbol | Kind / width | Value | Hash input | Provenance and verification |
 | --- | --- | --- | --- | --- |

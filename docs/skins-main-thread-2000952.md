@@ -1,6 +1,6 @@
 # Cosmetic main-thread integration: client 2000952
 
-The subsequent [skin library extension](skin-library.md) adds the image browser,
+The subsequent [skin library extension](skin-methods.md) adds the image browser,
 55 finish slots, 20 knife targets, team-specific agents and eight glove types.
 The [current methods reference](skin-methods.md) connects all four modes and
 records the latest local verification. This document
@@ -104,126 +104,16 @@ Attribute-name strings use these verified module-owned RVAs:
 `0x1CF5038` (kill eater), `0x1CF5C08` (score type). They remain valid with the
 module rather than being freed with a temporary callback page.
 
-## Connected execution
+## Execution and validation
 
-`Skins::Update` delegates all four independent cosmetic modes to one
-controller in `knife_model.cpp`; the class/file name is historical. The
-controller opens one process-instance-bound handle with cosmetic-call rights,
-owns at most one pending operation and polls completion on later updates.
-The parameter-only mode now also requires call rights for native attributes
-and material regeneration. All four switches remain default-off. Legacy profile
-keys retain their meanings; the added agent/glove keys are listed in the
-[methods reference](skin-methods.md#selection-persistence-and-dispatch).
+The complete four-mode call order, guards, lifetime and readback contract lives
+in [skin-methods.md](skin-methods.md). Build, tests and installation commands
+live in [DEVELOPMENT.md](DEVELOPMENT.md); latest results live in
+[HANDOFF.md](HANDOFF.md). This file owns exact-client provenance and the bounded
+user observation above rather than duplicating those methods.
 
-The scheduling thread calls only SDL. The callback first checks
-`SDL_IsMainThread`, then validates pawn/system roots, services, array/chunk
-mapping, count/slot bounds, full handle/serial, instance and item definition.
-These checks execute again after queueing, before the first mutation. A queued
-weapon switch/respawn therefore cannot rely solely on an old host-side capture.
-
-For Butterfly, item definition/subclass are updated, the model path is obtained
-from item data, SetModel runs, identity/equipment are rechecked, then the native
-subclass notification runs and identity/equipment are checked again. The native
-knife handler at `0x81FF10` compares the weapon's current model with its separate
-HUD model and can retire that HUD entity when they differ. Setting the model
-before notification makes the changed model available to that comparison.
-This is a connected native refresh path; it is not visual proof that a HUD icon
-or every deploy/slash/inspect animation has updated.
-
-For owned instances of the 55 supported firearm/knife definitions, the callback writes validated
-fallback fields and asks the game's native setter to create/update paint, seed,
-wear and counter attributes. It then invokes the native per-item material
-clear/regeneration sequence. It does not publish an external vector, invent a
-vtable, free game-owned attributes or patch executable client instructions.
-Returned paint operations require fallback and paint/seed/wear attribute
-readback plus identity validation. Native allocation failure or changed state
-therefore cannot be reported as a verified finish.
-
-Calls are limited to three applications for an unchanged knife identity or
-weapon/configuration, with 250 ms scheduling intervals. Changing a finish or
-explicit Retry resets its attempt state. Retry is remembered during an in-flight
-call but does not replace it. The original scalar transaction/active-weapon
-utilities remain compiled and tested; the current native path does not use
-their rollback as a substitute for restoring engine state.
-
-## Lifetime and failure behavior
-
-One allocation contains a 4 KiB RX code page and a separate 4 KiB RW result
-page. A callback-return flag alone is insufficient to release it: the scheduler
-records confirmation only after SDL's synchronous wait returns. The controller
-requires scheduler-thread termination and that confirmation before release.
-An abnormal scheduler exit without confirmation retains the allocation because
-SDL may still own a queued callback.
-
-The five-second observation threshold pauses automatic work and retains memory;
-it does not cancel a callback or terminate a thread. Disabling stops new work.
-An already queued callback can still finish. If all Skins modes are disabled,
-polling can be deferred until re-enable or overlay shutdown. If completion
-remains unknown at overlay exit, the single 8 KiB allocation remains until game
-exit. No unbounded series of abandoned calls is queued.
-
-Failures after native mutations do not claim rollback. Restarting/rejoining so
-the game recreates the item is the recovery path for unknown cosmetic state.
-Module unload/shutdown races, resource readiness, reentrancy and exact timing
-within a live game/render frame remain runtime limitations to validate.
-
-## Verification
-
-The commands and local results in this section describe the 2026-12-11
-implementation checkpoint. The later [token-fix verification](knife-subclass-tokens.md#verification)
-records 16/16 CTest checks and the replacement executable hash. User-operated
-acceptance is recorded above; it is distinct from these development checks.
-
-Working directory: `C:\Users\dakem\Documents\VibeCodeProjects\cs2overlay`.
-
-```powershell
-cmake --build build --config Release --parallel 1 -- /nodeReuse:false
-ctest --test-dir build -C Release --output-on-failure --no-tests=error
-python tests/skin_schema_inspector_tests.py
-python scripts/inspect_cosmetic_calls.py `
-  --game 'F:/SteamLibrary/steamapps/common/Counter-Strike Global Offensive' `
-  --output build/cosmetic-call-inspection.json
-cmake --install build --config Release --prefix build/Release
-```
-
-synthetic: `cs2overlay.skin_call` executes the generated scheduler/callback
-inside its own process. A worker queues to a controlled main-thread fixture
-and waits for completion. It covers native paint argument order, float/integer
-encoding, queue rejection, wrong-thread rejection, queued root/serial/definition
-changes, operation error propagation and mapped-export failure classes.
-It does not load SDL or open CS2. The test has a 15-second CTest ceiling.
-
-synthetic: the model-order regression failed before the order repair with
-`Subclass/model call order, Win64 ABI or arguments failed`. It now requires
-the native notification fixture to observe the already changed model, and
-checks identity/equipment changes after the notification. The local fixture
-does not recreate a real game HUD entity.
-
-| Requested unit | Status | Boundary |
-| --- | --- | --- |
-| Main-thread cosmetic source path | `complete` | Connected SDL scheduling, callback guards, completion and retention |
-| Native paint/material source path | `complete` | 55 firearm/knife definitions; native setter and per-item regeneration, including Original reset |
-| Native knife notification source path | `complete` | Current callback, corrected model/notification order and guards |
-| Agent/glove source paths | `complete` | Team-specific SetModel; embedded glove attributes and the game's refresh flag; see current methods reference |
-| Consuming-game model/material/HUD/animation result | `partial` | User-confirmed knife model replacement on 2026-12-12; individual HUD/animation, material and lifecycle cases remain unreported |
-
-| Named check | Status | Evidence |
-| --- | --- | --- |
-| Static call-profile check | `passed` | Five unique executable entries, four decoded native calls, strings and SDL exports |
-| Release x64 build | `passed` | MSVC/C++20, SDK 10.0.26100.0, binary mutation disabled |
-| Initial local CTest suite | `passed` | 12/12 at the original main-thread milestone; the later cosmetic package records 23/23 in `build/skin-library-artifacts.json` |
-| Offline inspector unit tests | `passed` | 10/10 synthetic Python cases |
-| Workspace packaging | `passed` | Build and installed executable hashes recorded in `build/cosmetic-artifacts.json` |
-| Agent-operated CS2 attach / behavioral run | `not run` | No target process was accessed by the development agent; the later user-run result is recorded separately above |
-
-Protection response: `not exercised`, independently of the checks above.
-
-For user-run acceptance, preserve the binding log first (logger initialization
-truncates the old log). On a local map, hold a gun, enable Butterfly, wait for a
-returned-call status, then check geometry, selection icon, deploy, slash and
-inspect separately. For each enabled weapon finish, check the selected paint,
-seed/wear and StatTrak enable/disable, including an already held item. Repeat
-switching, death/respawn, round transition and disabling/unloading. Record the
-actual client hash and outcome for each case. The existing user confirmation
-establishes model replacement in one session; extend that record only with
-observations for the remaining named checks.
+The initial integration passed 12 local tests; later cosmetic and gameplay
+milestones passed 23 and 24 respectively. Those are historical results, not
+new live runs. The inspectors use pefile 2024.8.26 and capstone 5.0.7. Re-run
+static binding/schema validation after a client update. No build result proves
+render-phase synchronization, protection behavior or server acceptance.

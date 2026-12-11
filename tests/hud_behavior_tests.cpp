@@ -7,12 +7,14 @@
 #include "render/draw/draw_list.h"
 #include "render/menu/menu.h"
 #include "render/overlay/overlay.h"
+#include "physics_glb_fixture.h"
 #include <imgui_internal.h>
 #include <cmath>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
 #include <thread>
+#include <windows.h>
 
 namespace {
 void Require(bool condition, const char *message) {
@@ -117,7 +119,18 @@ int main() try {
   game.bombInfo.timeLeft = std::numeric_limits<float>::quiet_NaN(); bomb.Update({game, settings});
   BeginFrame(); bomb.Render({game, settings}, draw);
   Require(bombWindow->LastFrameActive < ImGui::GetFrameCount(), "Invalid bomb time rendered a timer"); EndFrame();
-  Features::Grenades grenades;
+  wchar_t executable[32768]{};
+  const auto executableLength=GetModuleFileNameW(nullptr,executable,32768);
+  Require(executableLength>0&&executableLength<32768,"No complete test executable path");
+  const auto fixtureName="__hud_fixture_"+std::to_string(GetCurrentProcessId());
+  const auto fixturePath=std::filesystem::path(executable).parent_path()/"assets"/"maps"/(fixtureName+"_physics.glb");
+  struct MapCleanup {
+    std::filesystem::path path;
+    ~MapCleanup(){std::error_code ec;std::filesystem::remove(path,ec);std::filesystem::remove(path.parent_path(),ec);}
+  } mapCleanup{fixturePath};
+  std::filesystem::create_directories(fixturePath.parent_path());
+  TestSupport::WritePhysicsGlb(fixturePath);
+  Features::Grenades grenades; // Stop/drain consumers before fixture removal.
   settings=Config::GlobalSettings{}; // Grenades alone; all ESP/Chams/input features are off.
   settings.grenades.enabled = true;
   settings.grenades.preview = false;
@@ -131,7 +144,7 @@ int main() try {
   grenades.Update({game, settings});
   BeginFrame(); grenades.Render({game, settings}, draw);
   Require(BackgroundVertices()==0,"Grenade geometry rendered before the map was ready");EndFrame();
-  game.mapName="de_mirage";
+  game.mapName=fixtureName;
   const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
   while(!grenades.MapReady()&&std::chrono::steady_clock::now()<deadline) {
     game.publishedAt=std::chrono::steady_clock::now();grenades.Update({game,settings});

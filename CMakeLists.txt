@@ -181,6 +181,8 @@ install(DIRECTORY "${CMAKE_SOURCE_DIR}/assets/maps"
     DESTINATION assets COMPONENT MapAssets OPTIONAL
     FILES_MATCHING PATTERN "*.glb"
 )
+install(FILES "${CMAKE_SOURCE_DIR}/assets/map_geometry_manifest.json"
+    DESTINATION assets OPTIONAL)
 install(FILES assets/skin_preview/ak47.glb assets/skin_preview/m4a1s.glb assets/skin_preview/glock.glb
     DESTINATION assets/skin_preview COMPONENT SkinPreviewAssets OPTIONAL)
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/assets/cosmetics" DESTINATION assets)
