@@ -1,5 +1,6 @@
 #pragma once
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -9,12 +10,14 @@ struct CosmeticItem {
   int definition = 0, paint = 0, team = 0;
   float minWear = 0, maxWear = 1;
   bool statTrak = false;
+  bool legacyModel = false;
 };
 class CosmeticCatalog {
 public:
   bool Load(const std::filesystem::path &path);
   const std::vector<CosmeticItem> &Items() const { return items_; }
   const CosmeticItem *Agent(int definition, int team) const;
+  std::optional<bool> LegacyModel(int definition, int paint) const;
   const std::string &Error() const { return error_; }
   const std::string &ImportedAt() const { return importedAt_; }
 private:

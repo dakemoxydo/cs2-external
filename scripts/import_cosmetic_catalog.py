@@ -47,15 +47,15 @@ def main():
             weapon=weapon["name"], definition=definition, paint=0 if original else int(skin["paint_index"]),
             category=category, group=skin["category"]["name"], rarity=rarity["name"], color=rarity["color"],
             min_wear=skin.get("min_float") or 0, max_wear=skin.get("max_float") or 1,
-            stattrak=skin.get("stattrak", False), image=skin["image"],
+            stattrak=skin.get("stattrak", False), legacy_model=skin["legacy_model"], image=skin["image"],
             collection=(skin.get("collections") or [{}])[0].get("name", ""), team=0, model=""))
     for agent in raw["agents"]:
         entries.append(dict(id=agent["id"], name=agent["name"], weapon="Agent", definition=int(agent["def_index"]),
             paint=0, category="agents", group="Agents", rarity=agent["rarity"]["name"], color=agent["rarity"]["color"],
-            min_wear=0, max_wear=1, stattrak=False, image=agent["image"], collection="",
+            min_wear=0, max_wear=1, stattrak=False, legacy_model=False, image=agent["image"], collection="",
             team=2 if agent["team"]["id"] == "terrorists" else 3, model=agent["model_player"]))
     entries.sort(key=lambda e: (e["category"], e["weapon"], e["name"]))
-    catalog = dict(version=1, source=BASE, imported_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    catalog = dict(version=2, source=BASE, imported_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),
                    source_sha256=hashes, entries=entries)
     (args.output / "catalog.json").write_text(json.dumps(catalog, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     # Canonical generated definitions keep native selection keyed by game item definition.

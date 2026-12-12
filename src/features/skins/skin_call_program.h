@@ -16,6 +16,8 @@ struct SkinCallGuards {
 inline constexpr uint32_t kSkinCallPending = 0xFFFFFFFF;
 inline constexpr uint32_t kSkinCallReturned = 0x53444C33;
 inline constexpr uint32_t kSkinQueueRejected = 5, kSkinWrongThread = 6;
+// The native updater can restore defaults while glove resources are loading.
+inline constexpr uint32_t kGloveVisualPending = 7;
 struct SkinCallResult { uint32_t operation = kSkinCallPending, returned = 0; };
 struct QueuedSkinProgram { std::vector<uint8_t> bytes; size_t entryOffset = 0; };
 // Fixed cosmetic callback only. SDL's synchronous wait keeps callback code and
@@ -26,8 +28,10 @@ QueuedSkinProgram QueueSkinProgram(const std::vector<uint8_t> &operation,
 std::vector<uint8_t> BuildWeaponPaintProgram(uintptr_t weapon, uintptr_t item,
     const SDK::OffsetSet &offsets, const WeaponSkinConfig &config,
     uintptr_t setAttribute, uintptr_t allowRegeneration, uintptr_t regenerate,
-    const std::array<uintptr_t,5> &attributeNames);
+    const std::array<uintptr_t,5> &attributeNames, uintptr_t entitySystem,
+    uintptr_t setBodygroup, bool legacyModel, bool updateGeometry = true);
 std::vector<uint8_t> BuildGloveProgram(const GloveCapture &capture, const SDK::OffsetSet &offsets,
     int definition, const WeaponSkinConfig &config, uintptr_t setAttribute,
-    const std::array<uintptr_t,5> &attributeNames);
+    const std::array<uintptr_t,5> &attributeNames, uintptr_t updateGloves,
+    uintptr_t setDefaultGloves, uintptr_t showsDefaultGloves);
 } // namespace Features::Detail

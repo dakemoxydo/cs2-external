@@ -43,9 +43,22 @@ through `--self-test-skins`.
 ## Use
 
 Start `build/Release/GenesisLauncher.exe`, then start the overlay. Direct launch
-is supported. Insert opens the menu; End exits. Launcher Debug shows process
-status and recent log entries. Profiles live in `configs/` beside the executable;
-offsets load from `cache_offsets/` and refresh only after validation.
+is supported. Insert opens the menu and End exits. Starting from the launcher
+opens the live **Журнал** page. It shows the last 512 KiB, and **Открыть файл**
+opens the complete `cs2overlay.log` beside the overlay executable. Standard
+output and errors are recorded as they arrive. Starting a new overlay session
+replaces the previous log, and the launcher can show the last log after a restart.
+Profiles live in `configs/` beside the executable. Offsets load from
+`cache_offsets/` and refresh only after validation.
+
+The installed [glove bodygroup repair](docs/glove-bodygroup-repair-2026-12-12.md)
+uses `CS2OVERLAY_COSMETIC_DIAGNOSTICS_ONLY=OFF`: Apply performs cosmetic changes
+and records diagnostics in `cs2overlay-gloves-debug.jsonl`, with unique retained
+copies in `logs/`. `cs2overlay.exe --diagnostic-info` reports the compiled mode.
+Build and offline checks passed; the user confirmed successful glove replacement
+on 2026-12-12. The retained session also records reapplication after one T-agent
+change. The [earlier read-only mode](docs/glove-debugging.md) remains available
+with the CMake option explicitly ON.
 
 - **Visuals:** players/Chams and Shot Effects. Five tracer styles and wall FX
   support saved muzzle calibration; exact animated muzzle attachment is not
@@ -66,8 +79,11 @@ not an informational completed status.
 
 The current native profile accepts only its inspected client identity/schema;
 unsupported builds pause. [Exact-client evidence](docs/skins-main-thread-2000952.md)
-records the native bindings and the user-confirmed Butterfly replacement.
+records the native bindings and the user-confirmed Butterfly replacement. The
+[glove repair record](docs/glove-bodygroup-repair-2026-12-12.md) preserves the
+successful glove method, session evidence, build commands and rollback.
 Returned calls/readback are separate from visual acceptance. New item cases,
+including the [Legacy firearm geometry repair](docs/weapon-legacy-geometry-2026-12-12.md),
 HUD/animation/lifecycle outcomes and live grenade/tracer/aim alignment need
 consuming-game observations; no cross-build or protection claim follows from
 an offline test pass. [Current status](docs/HANDOFF.md) keeps those stages separate.

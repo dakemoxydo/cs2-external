@@ -19,6 +19,7 @@ bool s_contextCreated = false;
 bool s_win32Initialized = false;
 bool s_dx11Initialized = false;
 ImFont *s_menuFont = nullptr;
+ImFont *s_headingFont = nullptr;
 Genesis::GlassBackground s_menuBackground;
 std::unique_ptr<ImDrawList> s_fpsBadge;
 std::string s_layoutFilename;
@@ -41,13 +42,6 @@ void ConfigureLayoutStorage(const std::filesystem::path &executableDir) {
       ImGui::LoadIniSettingsFromDisk(reinterpret_cast<const char *>(legacyName.c_str()));
     }
   }
-}
-
-std::filesystem::path SystemFonts() {
-  std::array<wchar_t, MAX_PATH> path{};
-  const UINT length = GetWindowsDirectoryW(path.data(), static_cast<UINT>(path.size()));
-  return length && length < path.size() ? std::filesystem::path(path.data()) / L"Fonts"
-                                       : std::filesystem::path{};
 }
 
 void AddFpsBadge(ImDrawData &drawData, double fps) {
@@ -86,17 +80,10 @@ bool ImGuiManager::Init() {
 
   const auto directory = Genesis::ExecutableDirectory();
   ConfigureLayoutStorage(directory);
-  const auto fontDirectory = SystemFonts();
-  auto *hudFont = Genesis::LoadFont(fontDirectory / L"SegUIVar.ttf", 15.0f);
-  if (!hudFont) hudFont = Genesis::LoadFont(fontDirectory / L"segoeui.ttf", 15.0f);
-  if (!hudFont) {
-    ImFontConfig fallback;
-    fallback.SizePixels = 15.0f;
-    hudFont = io.Fonts->AddFontDefault(&fallback);
-  }
-  s_menuFont = Genesis::LoadLauncherFont(directory);
-  if (!s_menuFont) s_menuFont = hudFont;
-  io.FontDefault = hudFont;
+  const auto fonts = Genesis::LoadInterfaceFonts(directory);
+  s_menuFont = fonts.body;
+  s_headingFont = fonts.heading;
+  io.FontDefault = s_menuFont;
   ConfigureMenuStyle(1.0f);
 
   if (!ImGui_ImplWin32_Init(Overlay::GetWindowHandle())) {
@@ -132,6 +119,7 @@ void ImGuiManager::Shutdown() {
     ImGui::DestroyContext();
   }
   s_menuFont = nullptr;
+  s_headingFont = nullptr;
   s_dx11Initialized = false;
   s_win32Initialized = false;
   s_contextCreated = false;
@@ -162,6 +150,7 @@ void ImGuiManager::Render() {
 }
 
 ImFont *ImGuiManager::GetMenuFont() { return s_menuFont; }
+ImFont *ImGuiManager::GetHeadingFont() { return s_headingFont; }
 const Genesis::GlassBackground &ImGuiManager::GetMenuBackground() { return s_menuBackground; }
 
 } // namespace Render

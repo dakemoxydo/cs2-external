@@ -79,7 +79,6 @@ Application::~Application() {
 
 bool Application::Initialize() {
     std::cout << "[App] Initialize() entry\n";
-    Utils::Logger::Init("cs2overlay.log");
     Utils::Logger::Info("Application starting...");
 
     // Stealth setup must happen before the first Process::Attach.
@@ -476,7 +475,7 @@ void Application::ProcessInput(bool overlayEscapePressed) {
             closeOnEscapeRelease_ = true;
         } else if (foreground != overlay) {
             closeOnEscapeRelease_ = false;
-        } else if (escapePressed || overlayEscapePressed) {
+        } else if ((escapePressed || overlayEscapePressed) && !Render::Menu::HasActivePopup()) {
             closeOnEscapeRelease_ = true;
         }
         // Keep focus until the physical key is released so its repeats stay out of the game.

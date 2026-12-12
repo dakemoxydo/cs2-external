@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -36,6 +37,7 @@ constexpr std::streamoff kMaxFileSize = 64 * 1024 * 1024;
 constexpr size_t kMaxVertices = 1'500'000;
 constexpr float kCameraDistance = 3.0f;
 constexpr float kCameraElevation = 0.22f;
+constexpr size_t kMaxJoints = 256;
 
 std::filesystem::path FindAssetNearExecutable(const std::filesystem::path &relative) {
   auto directory = Genesis::ExecutableDirectory();
@@ -92,8 +94,16 @@ Accessor ReadAccessor(const Json &doc, Bytes bin, size_t index, std::string_view
 
   size_t elementSize = 0;
   if (type != "SCALAR") {
-    if (component != 5126) return {};
-    elementSize = type == "VEC3" ? sizeof(XMFLOAT3) : sizeof(XMFLOAT2);
+    if (type == "VEC4" && (component == 5121 || component == 5123)) {
+      elementSize = component == 5121 ? 4 : 8;
+    } else {
+      if (component != 5126) return {};
+      if (type == "MAT4") elementSize = sizeof(XMFLOAT4X4);
+      else if (type == "VEC4") elementSize = sizeof(XMFLOAT4);
+      else if (type == "VEC3") elementSize = sizeof(XMFLOAT3);
+      else if (type == "VEC2") elementSize = sizeof(XMFLOAT2);
+      else return {};
+    }
   } else {
     switch (component) {
     case 5121: elementSize = sizeof(uint8_t); break;
@@ -125,6 +135,19 @@ struct PreviewVertex {
   XMFLOAT3 position;
   XMFLOAT3 normal{};
   XMFLOAT2 uv{};
+  std::array<uint16_t, 4> joints{};
+  XMFLOAT4 weights{1, 0, 0, 0};
+};
+
+struct RigNode {
+  XMFLOAT4X4 local{};
+  int parent = -1;
+  std::string name;
+};
+struct RigJoint {
+  size_t node = 0;
+  XMFLOAT4X4 inverseBind{};
+  XMFLOAT4X4 inverseMesh{};
 };
 
 struct PreviewMaterial {
@@ -144,6 +167,9 @@ struct PreviewMesh {
   std::vector<PreviewVertex> vertices;
   std::vector<PreviewDraw> draws;
   std::vector<PreviewMaterial> materials;
+  std::vector<RigNode> nodes;
+  std::vector<RigJoint> joints;
+  XMFLOAT4X4 normalization{};
 };
 
 std::vector<PreviewMaterial> ReadMaterials(const Json &doc, Bytes bin) {
@@ -190,7 +216,7 @@ XMMATRIX NodeTransform(const Json &node) {
 }
 
 bool AppendMesh(const Json &doc, Bytes bin, const Json &mesh, const XMMATRIX &transform,
-                PreviewMesh &output) {
+                PreviewMesh &output, size_t jointOffset, size_t jointCount) {
   const auto normalTransform = XMMatrixTranspose(XMMatrixInverse(nullptr, transform));
   for (const auto &primitive : mesh.at("primitives")) {
     if (primitive.value("mode", 4) != 4) continue;
@@ -208,6 +234,11 @@ bool AppendMesh(const Json &doc, Bytes bin, const Json &mesh, const XMMATRIX &tr
     const auto &surface = output.materials[material];
     const auto uv = ReadAttribute(doc, bin, attributes, "TEXCOORD_" + std::to_string(surface.texCoord), "VEC2");
     const auto normals = ReadAttribute(doc, bin, attributes, "NORMAL", "VEC3");
+    const auto joints = ReadAttribute(doc, bin, attributes, "JOINTS_0", "VEC4");
+    const auto weights = ReadAttribute(doc, bin, attributes, "WEIGHTS_0", "VEC4");
+    if (jointCount && (joints.count != positions.count || weights.count != positions.count ||
+        (joints.component != 5121 && joints.component != 5123) ||
+        (weights.component != 5121 && weights.component != 5123 && weights.component != 5126))) return false;
     if (((uv.count || !surface.colorImage.empty()) && uv.count != positions.count) ||
         (normals.count && normals.count != positions.count)) return false;
 
@@ -235,6 +266,30 @@ bool AppendMesh(const Json &doc, Bytes bin, const Json &mesh, const XMMATRIX &tr
         target.uv = Read<XMFLOAT2>(uv.data, vertex * uv.stride);
         if (!std::isfinite(target.uv.x) || !std::isfinite(target.uv.y)) return false;
       }
+      if (jointCount) {
+        if (weights.component == 5126) {
+          target.weights = Read<XMFLOAT4>(weights.data, vertex * weights.stride);
+        } else {
+          std::array<float, 4> components{};
+          for (size_t j = 0; j < 4; ++j) {
+            const size_t offset = vertex * weights.stride + j * (weights.component == 5121 ? 1 : 2);
+            components[j] = weights.component == 5121 ? Read<uint8_t>(weights.data, offset) / 255.0f
+                                                      : Read<uint16_t>(weights.data, offset) / 65535.0f;
+          }
+          target.weights = {components[0], components[1], components[2], components[3]};
+        }
+        auto &w = target.weights;
+        const float sum = w.x + w.y + w.z + w.w;
+        if (!std::isfinite(sum) || w.x < 0 || w.y < 0 || w.z < 0 || w.w < 0 || sum < 0.00001f) return false;
+        w = {w.x / sum, w.y / sum, w.z / sum, w.w / sum};
+        for (size_t j = 0; j < 4; ++j) {
+          const size_t offset = vertex * joints.stride + j * (joints.component == 5121 ? 1 : 2);
+          const auto indexValue = joints.component == 5121 ? Read<uint8_t>(joints.data, offset)
+                                                          : Read<uint16_t>(joints.data, offset);
+          if (indexValue >= jointCount) return false;
+          target.joints[j] = static_cast<uint16_t>(jointOffset + indexValue);
+        }
+      }
     }
   }
   return true;
@@ -247,7 +302,26 @@ bool AppendNode(const Json &doc, Bytes bin, size_t index, const XMMATRIX &parent
   const auto &node = doc.at("nodes").at(index);
   const auto transform = NodeTransform(node) * parent;
   if (const auto mesh = node.find("mesh"); mesh != node.end()) {
-    if (!AppendMesh(doc, bin, doc.at("meshes").at(mesh->get<size_t>()), transform, output)) return false;
+    size_t jointOffset = 0, jointCount = 0;
+    if (const auto skinIndex = node.find("skin"); skinIndex != node.end()) {
+      const auto &skin = doc.at("skins").at(skinIndex->get<size_t>());
+      const auto &joints = skin.at("joints");
+      jointCount = joints.size();
+      jointOffset = output.joints.size();
+      if (jointCount == 0 || jointCount > kMaxJoints - jointOffset) return false;
+      const auto inverseBinds = ReadAccessor(doc, bin, skin.at("inverseBindMatrices").get<size_t>(), "MAT4");
+      if (inverseBinds.count != jointCount) return false;
+      for (size_t i = 0; i < jointCount; ++i) {
+        const size_t joint = joints.at(i).get<size_t>();
+        if (joint >= output.nodes.size()) return false;
+        auto &target = output.joints.emplace_back();
+        target.node = joint;
+        target.inverseBind = Read<XMFLOAT4X4>(inverseBinds.data, i * inverseBinds.stride);
+        XMStoreFloat4x4(&target.inverseMesh, XMMatrixInverse(nullptr, transform));
+      }
+    }
+    if (!AppendMesh(doc, bin, doc.at("meshes").at(mesh->get<size_t>()), transform, output,
+                     jointOffset, jointCount)) return false;
   }
   if (const auto children = node.find("children"); children != node.end()) {
     for (const auto &child : *children) {
@@ -283,6 +357,22 @@ PreviewMesh LoadPreviewMesh(const std::filesystem::path &asset) {
     if (buffer.contains("uri") || bytes > binLength) return {};
     const auto bin = Bytes(data).subspan(binStart, bytes);
     mesh.materials = ReadMaterials(doc, bin);
+    const auto &nodes = doc.at("nodes");
+    if (!nodes.is_array() || nodes.size() > 4096) return {};
+    mesh.nodes.resize(nodes.size());
+    // Slot zero is the identity transform for ordinary, unskinned meshes.
+    auto &identity = mesh.joints.emplace_back();
+    XMStoreFloat4x4(&identity.inverseBind, XMMatrixIdentity());
+    XMStoreFloat4x4(&identity.inverseMesh, XMMatrixIdentity());
+    for (size_t i = 0; i < nodes.size(); ++i) {
+      XMStoreFloat4x4(&mesh.nodes[i].local, NodeTransform(nodes[i]));
+      mesh.nodes[i].name = nodes[i].value("name", "");
+      if (nodes[i].contains("children")) for (const auto &child : nodes[i].at("children")) {
+        const auto index = child.get<size_t>();
+        if (index >= nodes.size() || mesh.nodes[index].parent != -1) return {};
+        mesh.nodes[index].parent = static_cast<int>(i);
+      }
+    }
     const auto &scene = doc.at("scenes").at(doc.value("scene", size_t{0}));
     std::vector<uint8_t> visited(doc.at("nodes").size());
     for (const auto &root : scene.at("nodes")) {
@@ -303,6 +393,8 @@ PreviewMesh LoadPreviewMesh(const std::filesystem::path &asset) {
   const float diagonal = XMVectorGetX(XMVector3Length(high - low));
   if (!std::isfinite(diagonal) || diagonal <= 0.00001f) return {};
   const auto center = XMVectorLerp(low, high, 0.5f);
+  XMStoreFloat4x4(&mesh.normalization,
+      XMMatrixTranslationFromVector(-center) * XMMatrixScaling(2.0f / diagonal, 2.0f / diagonal, 2.0f / diagonal));
   for (auto &vertex : mesh.vertices) {
     XMStoreFloat3(&vertex.position, (XMLoadFloat3(&vertex.position) - center) * (2.0f / diagonal));
   }
@@ -313,6 +405,7 @@ constexpr char kShader[] = R"(
 cbuffer Camera : register(b0) { row_major float4x4 viewProjection; };
 cbuffer Material : register(b1) { float4 colorFactor; float4 alphaSettings; };
 cbuffer Finish : register(b2) { float4 primary; float4 secondary; };
+cbuffer Rig : register(b3) { row_major float4x4 joints[256]; };
 Texture2D colorMap : register(t0);
 SamplerState colorSampler : register(s0);
 
@@ -323,11 +416,18 @@ struct PixelInput {
     float2 uv : TEXCOORD2;
 };
 
-PixelInput Vertex(float3 position : POSITION, float3 normal : NORMAL, float2 uv : TEXCOORD) {
+PixelInput Vertex(float3 position : POSITION, float3 normal : NORMAL, float2 uv : TEXCOORD,
+                  uint4 indices : BLENDINDICES, float4 weights : BLENDWEIGHT) {
     PixelInput output;
-    output.clipPosition = mul(float4(position, 1), viewProjection);
-    output.position = position;
-    output.normal = normal;
+    float4 posed = 0;
+    float3 posedNormal = 0;
+    [unroll] for (int i = 0; i < 4; ++i) {
+        posed += mul(float4(position, 1), joints[indices[i]]) * weights[i];
+        posedNormal += mul(float4(normal, 0), joints[indices[i]]).xyz * weights[i];
+    }
+    output.clipPosition = mul(posed, viewProjection);
+    output.position = posed.xyz;
+    output.normal = posedNormal;
     output.uv = uv;
     return output;
 }
@@ -448,11 +548,15 @@ bool UploadMaterials(ID3D11Device &device, std::vector<PreviewMaterial> &source,
   return true;
 }
 
+bool BuildPreviewPose(const PreviewMesh &mesh, double time, PreviewMotion motion,
+                       std::array<XMFLOAT4X4, kMaxJoints> &pose);
+
 struct PreviewGraphics {
   ComPtr<ID3D11DeviceContext> commands;
   ComPtr<ID3D11Buffer> vertices;
   ComPtr<ID3D11Buffer> camera;
   ComPtr<ID3D11Buffer> finish;
+  ComPtr<ID3D11Buffer> rig;
   ComPtr<ID3D11InputLayout> layout;
   ComPtr<ID3D11VertexShader> vertexShader;
   ComPtr<ID3D11PixelShader> pixelShader;
@@ -464,8 +568,8 @@ struct PreviewGraphics {
   std::vector<PreviewDraw> draws;
   std::vector<PreviewGpuMaterial> materials;
   float projectionHeight = 0.0f;
-  UINT width = 280;
-  UINT height = 520;
+  UINT width = 420;
+  UINT height = 780;
   float aspect = 0.0f;
 
   bool Init(ID3D11Device &device, PreviewMesh &mesh, PreviewLayout layoutMode) {
@@ -483,7 +587,9 @@ struct PreviewGraphics {
     constexpr D3D11_INPUT_ELEMENT_DESC elements[] = {
         {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, offsetof(PreviewVertex, position), D3D11_INPUT_PER_VERTEX_DATA, 0},
         {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, offsetof(PreviewVertex, normal), D3D11_INPUT_PER_VERTEX_DATA, 0},
-        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(PreviewVertex, uv), D3D11_INPUT_PER_VERTEX_DATA, 0}};
+        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(PreviewVertex, uv), D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"BLENDINDICES", 0, DXGI_FORMAT_R16G16B16A16_UINT, 0, offsetof(PreviewVertex, joints), D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"BLENDWEIGHT", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, offsetof(PreviewVertex, weights), D3D11_INPUT_PER_VERTEX_DATA, 0}};
     if (FAILED(device.CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &vertexShader)) ||
         FAILED(device.CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, &pixelShader)) ||
         FAILED(device.CreateInputLayout(elements, static_cast<UINT>(std::size(elements)),
@@ -500,6 +606,8 @@ struct PreviewGraphics {
     cameraDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     auto finishDesc = cameraDesc;
     finishDesc.ByteWidth = sizeof(PreviewFinish);
+    auto rigDesc = cameraDesc;
+    rigDesc.ByteWidth = sizeof(XMFLOAT4X4) * kMaxJoints;
     D3D11_RASTERIZER_DESC rasterDesc{};
     rasterDesc.FillMode = D3D11_FILL_SOLID;
     rasterDesc.CullMode = D3D11_CULL_NONE;
@@ -513,6 +621,7 @@ struct PreviewGraphics {
     if (FAILED(device.CreateBuffer(&vertexDesc, &content, &vertices)) ||
         FAILED(device.CreateBuffer(&cameraDesc, nullptr, &camera)) ||
         FAILED(device.CreateBuffer(&finishDesc, nullptr, &finish)) ||
+        FAILED(device.CreateBuffer(&rigDesc, nullptr, &rig)) ||
         FAILED(device.CreateRasterizerState(&rasterDesc, &rasterizer)) ||
         FAILED(device.CreateSamplerState(&samplerDesc, &colorSampler)) ||
         !UploadMaterials(device, mesh.materials, materials)) return false;
@@ -536,9 +645,18 @@ struct PreviewGraphics {
 
     float radius = 0.0f;
     float halfHeight = 0.0f;
+    std::array<XMFLOAT4X4, kMaxJoints> restPose;
+    if (!BuildPreviewPose(mesh, 0, PreviewMotion::Still, restPose)) return false;
     for (const auto &vertex : mesh.vertices) {
-      radius = std::max(radius, std::hypot(vertex.position.x, vertex.position.z));
-      halfHeight = std::max(halfHeight, std::abs(vertex.position.y));
+      const auto weights = XMLoadFloat4(&vertex.weights);
+      auto posed = XMVectorZero();
+      for (size_t j = 0; j < 4; ++j)
+        posed += XMVector3Transform(XMLoadFloat3(&vertex.position), XMLoadFloat4x4(&restPose[vertex.joints[j]])) *
+                 XMVectorReplicate(XMVectorGetByIndex(weights, static_cast<size_t>(j)));
+      XMFLOAT3 point;
+      XMStoreFloat3(&point, posed);
+      radius = std::max(radius, std::hypot(point.x, point.z));
+      halfHeight = std::max(halfHeight, std::abs(point.y));
     }
     // Fit the model at every orbit angle so dragging keeps its apparent size stable.
     const float tiltedHalfHeight = halfHeight + radius * kCameraElevation / kCameraDistance;
@@ -547,7 +665,8 @@ struct PreviewGraphics {
     return true;
   }
 
-  bool RenderImage(ID3D11Device &device, float yaw, const PreviewFinish &style) {
+  bool RenderImage(ID3D11Device &device, float yaw, const PreviewFinish &style,
+                    const std::array<XMFLOAT4X4, kMaxJoints> &pose) {
     const auto eye = XMVectorSet(kCameraDistance * std::sin(yaw), kCameraElevation,
                                  kCameraDistance * std::cos(yaw), 1.0f);
     const auto view = XMMatrixLookAtRH(eye, XMVectorZero(), XMVectorSet(0, 1, 0, 0));
@@ -570,6 +689,8 @@ struct PreviewGraphics {
     commands->VSSetShader(vertexShader.Get(), nullptr, 0);
     commands->VSSetConstantBuffers(0, 1, camera.GetAddressOf());
     commands->UpdateSubresource(camera.Get(), 0, nullptr, &viewProjection, 0, 0);
+    commands->VSSetConstantBuffers(3, 1, rig.GetAddressOf());
+    commands->UpdateSubresource(rig.Get(), 0, nullptr, pose.data(), 0, 0);
     commands->PSSetShader(pixelShader.Get(), nullptr, 0);
     commands->PSSetSamplers(0, 1, colorSampler.GetAddressOf());
     commands->PSSetConstantBuffers(2, 1, finish.GetAddressOf());
@@ -626,6 +747,79 @@ std::vector<PreviewAgent> LoadPreviewAgents() {
   return agents;
 }
 
+namespace {
+
+// Preview-only animation authored against the named Source 2 agent rig. These
+// assets contain no animation clips: no game memory or animation state is read.
+bool BuildPreviewPose(const PreviewMesh &mesh, double time, PreviewMotion motion,
+                       std::array<XMFLOAT4X4, kMaxJoints> &pose) {
+  for (auto &matrix : pose) XMStoreFloat4x4(&matrix, XMMatrixIdentity());
+  if (mesh.joints.size() <= 1) return true;
+  std::vector<XMFLOAT4X4> worlds(mesh.nodes.size());
+  std::vector<uint8_t> visited(mesh.nodes.size());
+  const float breath = motion == PreviewMotion::Still ? 0.0f : std::sin(static_cast<float>(time) * 1.7f);
+  const float glance = motion == PreviewMotion::LookAround ? std::sin(static_cast<float>(time) * 0.6f) * 0.16f : 0.0f;
+  const auto calculate = [&](auto &&self, size_t index, unsigned depth) -> bool {
+    if (depth >= 64 || visited[index] == 1) return false;
+    if (visited[index] == 2) return true;
+    visited[index] = 1;
+    const auto &node = mesh.nodes[index];
+    auto local = XMLoadFloat4x4(&node.local);
+    if (node.name == "spine_1" || node.name == "spine_2")
+      local = XMMatrixRotationZ(breath * 0.007f) * local;
+    if (node.name == "head_0") local = XMMatrixRotationX(glance) * local;
+    XMMATRIX parent = XMMatrixIdentity();
+    if (node.parent >= 0) {
+      if (!self(self, static_cast<size_t>(node.parent), depth + 1)) return false;
+      parent = XMLoadFloat4x4(&worlds[static_cast<size_t>(node.parent)]);
+    }
+    auto world = local * parent;
+    const bool upper = node.name == "arm_upper_L" || node.name == "arm_upper_R";
+    const bool lower = node.name == "arm_lower_L" || node.name == "arm_lower_R";
+    if (upper || lower) {
+      const bool left = node.name.ends_with("_L");
+      const auto childName = upper ? (left ? "arm_lower_L" : "arm_lower_R")
+                                   : (left ? "hand_L" : "hand_R");
+      const auto child = std::ranges::find_if(mesh.nodes, [&](const auto &candidate) {
+        return candidate.name == childName && candidate.parent == static_cast<int>(index);
+      });
+      if (child != mesh.nodes.end()) {
+        const auto childLocal = XMLoadFloat4x4(&child->local);
+        const auto direction = XMVector3Normalize(XMVector3TransformNormal(childLocal.r[3], world));
+        const float side = left ? 1.0f : -1.0f;
+        // Relaxed, slightly bent arms; hands stay below the waist.
+        const auto desired = XMVector3Normalize(XMVectorSet(
+            side * (upper ? 0.20f : -0.10f), -0.97f, upper ? 0.10f : 0.24f, 0));
+        const float dot = std::clamp(XMVectorGetX(XMVector3Dot(direction, desired)), -1.0f, 1.0f);
+        const auto axis = XMVector3Cross(direction, desired);
+        if (XMVectorGetX(XMVector3LengthSq(axis)) > 0.000001f) {
+          const auto pivot = world.r[3];
+          world = world * XMMatrixTranslationFromVector(-pivot) *
+              XMMatrixRotationAxis(axis, std::acos(dot)) * XMMatrixTranslationFromVector(pivot);
+        }
+      }
+    }
+    for (int row = 0; row < 4; ++row)
+      if (XMVector4IsNaN(world.r[row]) || XMVector4IsInfinite(world.r[row])) return false;
+    XMStoreFloat4x4(&worlds[index], world);
+    visited[index] = 2;
+    return true;
+  };
+  const auto normalization = XMLoadFloat4x4(&mesh.normalization);
+  const auto inverseNormalization = XMMatrixInverse(nullptr, normalization);
+  for (size_t i = 1; i < mesh.joints.size(); ++i) {
+    const auto &joint = mesh.joints[i];
+    if (!calculate(calculate, joint.node, 0)) return false;
+    const auto matrix = inverseNormalization * XMLoadFloat4x4(&joint.inverseMesh) *
+        XMLoadFloat4x4(&joint.inverseBind) * XMLoadFloat4x4(&worlds[joint.node]) * normalization;
+    for (int row = 0; row < 4; ++row)
+      if (XMVector4IsNaN(matrix.r[row]) || XMVector4IsInfinite(matrix.r[row])) return false;
+    XMStoreFloat4x4(&pose[i], matrix);
+  }
+  return true;
+}
+}
+
 struct ModelPreview::Impl {
   explicit Impl(const std::filesystem::path &filename) : mesh(LoadPreviewMesh(FindModelAsset(filename))) {}
 
@@ -636,9 +830,12 @@ struct ModelPreview::Impl {
   bool rendered = false;
   float lastYaw = 0.0f;
   PreviewFinish lastFinish;
+  double lastFrame = -1.0;
+  PreviewMotion lastMotion = PreviewMotion::Still;
+  std::array<XMFLOAT4X4, kMaxJoints> lastPose{};
 
   ID3D11ShaderResourceView *Texture(ID3D11Device &currentDevice, PreviewLayout layoutMode,
-                                    float yaw, const PreviewFinish &finish) {
+                                    float yaw, const PreviewFinish &finish, PreviewMotion motion) {
     if (device.Get() != &currentDevice) {
       device = &currentDevice;
       graphics = {};
@@ -646,11 +843,19 @@ struct ModelPreview::Impl {
       rendered = false;
     }
     if (!ready) return nullptr;
-    if (!rendered || lastYaw != yaw || lastFinish != finish) {
-      if (!graphics.RenderImage(currentDevice, yaw, finish)) return nullptr;
+    static const auto epoch = std::chrono::steady_clock::now();
+    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - epoch).count();
+    const bool animated = motion != PreviewMotion::Still && mesh.joints.size() > 1;
+    if (!rendered || lastYaw != yaw || lastFinish != finish || lastMotion != motion ||
+        (animated && now - lastFrame >= 1.0 / 30.0)) {
+      std::array<XMFLOAT4X4, kMaxJoints> pose;
+      if (!BuildPreviewPose(mesh, now, motion, pose) || !graphics.RenderImage(currentDevice, yaw, finish, pose)) return nullptr;
+      lastPose = pose;
       rendered = true;
       lastYaw = yaw;
       lastFinish = finish;
+      lastMotion = motion;
+      lastFrame = now;
     }
     return graphics.image.Get();
   }
@@ -672,7 +877,7 @@ bool ModelPreview::Draw(ID3D11Device &device, ImDrawList &draw, ImVec2 min, ImVe
 
 ID3D11ShaderResourceView *ModelPreview::Render(ID3D11Device &device, const PreviewFinish &finish) {
   if (!impl_) impl_ = std::make_unique<Impl>(filename_);
-  return impl_->Texture(device, layout_, yaw_, finish);
+  return impl_->Texture(device, layout_, yaw_, finish, motion_);
 }
 
 void ModelPreview::Select(std::filesystem::path filename) {
@@ -682,6 +887,49 @@ void ModelPreview::Select(std::filesystem::path filename) {
 }
 
 void ModelPreview::Reset() { impl_.reset(); }
+void ModelPreview::SetMotion(PreviewMotion motion) { motion_ = motion; }
+
+void ModelPreview::DrawSkeleton(ImDrawList &draw, ImVec2 min, ImVec2 max,
+                                 const float (&color)[4], bool outline) const {
+  if (!impl_ || !impl_->rendered || impl_->mesh.joints.size() <= 1) return;
+  const auto &state = *impl_;
+  const auto eye = XMVectorSet(kCameraDistance * std::sin(state.lastYaw), kCameraElevation,
+                               kCameraDistance * std::cos(state.lastYaw), 1);
+  const auto viewProjection = XMMatrixLookAtRH(eye, XMVectorZero(), XMVectorSet(0, 1, 0, 0)) *
+      XMMatrixOrthographicRH(state.graphics.projectionHeight * state.graphics.aspect,
+                             state.graphics.projectionHeight, 0.1f, 10.0f);
+  const auto project = [&](size_t index) {
+    const auto &joint = state.mesh.joints[index];
+    const auto bindWorld = XMMatrixInverse(nullptr, XMLoadFloat4x4(&joint.inverseBind));
+    const auto meshWorld = XMMatrixInverse(nullptr, XMLoadFloat4x4(&joint.inverseMesh));
+    const auto point = XMVector3Transform(XMVectorZero(), bindWorld * meshWorld *
+        XMLoadFloat4x4(&state.mesh.normalization) * XMLoadFloat4x4(&state.lastPose[index]));
+    const auto clip = XMVector3TransformCoord(point, viewProjection);
+    return ImVec2(min.x + (XMVectorGetX(clip) + 1) * 0.5f * (max.x - min.x),
+                  min.y + (1 - XMVectorGetY(clip)) * 0.5f * (max.y - min.y));
+  };
+  constexpr std::string_view bones[]{"pelvis", "spine_0", "spine_1", "spine_2", "spine_3",
+      "neck_0", "head_0", "clavicle_L", "clavicle_R", "arm_upper_L", "arm_upper_R",
+      "arm_lower_L", "arm_lower_R", "hand_L", "hand_R", "leg_upper_L", "leg_upper_R",
+      "leg_lower_L", "leg_lower_R", "ankle_L", "ankle_R"};
+  const auto ink = ImGui::GetColorU32({color[0], color[1], color[2], color[3]});
+  draw.PushClipRect(min, max, true);
+  for (const auto name : bones) {
+    const auto node = std::ranges::find_if(state.mesh.nodes, [name](const auto &candidate) { return candidate.name == name; });
+    if (node == state.mesh.nodes.end() || node->parent < 0) continue;
+    const auto nodeIndex = static_cast<size_t>(node - state.mesh.nodes.begin());
+    const auto &joints = state.mesh.joints;
+    const auto child = std::find_if(joints.begin() + 1, joints.end(), [nodeIndex](const auto &joint) { return joint.node == nodeIndex; });
+    const auto parent = std::find_if(joints.begin() + 1, joints.end(), [&](const auto &joint) { return joint.node == static_cast<size_t>(node->parent); });
+    if (child == joints.end() || parent == joints.end()) continue;
+    const auto a = project(static_cast<size_t>(child - joints.begin()));
+    const auto b = project(static_cast<size_t>(parent - joints.begin()));
+    if (!std::isfinite(a.x) || !std::isfinite(a.y) || !std::isfinite(b.x) || !std::isfinite(b.y)) continue;
+    if (outline) draw.AddLine(a, b, IM_COL32(0, 0, 0, 210), 3.2f);
+    draw.AddLine(a, b, ink, 1.4f);
+  }
+  draw.PopClipRect();
+}
 
 void ModelPreview::ResetOrbit() { yaw_ = layout_ == PreviewLayout::Landscape ? 1.36f : 0.48f; }
 

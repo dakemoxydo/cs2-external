@@ -17,6 +17,7 @@ namespace Render {
 namespace {
 
 bool s_teammate = false;
+int s_motion = 1;
 
 struct PreviewSlot {
   ModelPreview model;
@@ -125,6 +126,8 @@ void DrawSample(ImDrawList &draw, ImVec2 lo, ImVec2 hi, ImVec2 stageEnd, float s
   if (esp.showBox) DrawBox(draw, lo, hi, esp, scale);
   const bool bottomHealth = esp.healthBarStyle == Features::HealthBarStyle::Bottom;
   if (esp.showHealth) DrawHealth(draw, lo, hi, bottomHealth);
+  if (esp.showHealth && esp.showHealthText)
+    CenterLabel(draw, lo.x - UI::Px(10), lo.y + UI::Px(6), IM_COL32(160, 232, 175, 255), "76");
   if (esp.showName) {
     CenterLabel(draw, centerX, lo.y - UI::Px(16.0f), Color(esp.nameColor),
                 s_teammate ? "teammate_01" : "enemy_player");
@@ -153,7 +156,7 @@ void DrawSample(ImDrawList &draw, ImVec2 lo, ImVec2 hi, ImVec2 stageEnd, float s
 } // namespace
 
 void DrawPlayerPreview(const Config::GlobalSettings &settings, const Genesis::Palette &palette) {
-  ImGui::PushFont(ImGuiManager::GetMenuFont(), UI::Px(16.0f));
+  ImGui::PushFont(ImGuiManager::GetHeadingFont(), UI::Px(14.0f));
   ImGui::TextUnformatted("Player preview");
   ImGui::PopFont();
 
@@ -164,7 +167,18 @@ void DrawPlayerPreview(const Config::GlobalSettings &settings, const Genesis::Pa
   ImGui::SameLine();
   if (UI::Pill("Team", s_teammate, button)) s_teammate = true;
   auto &slot = s_teammate ? s_team : s_enemy;
-  DrawAgentSelector(slot);
+  if (UI::Pill("Model", false, {ImGui::GetContentRegionAvail().x, UI::Px(28.0f)}))
+    ImGui::OpenPopup("PreviewModelOptions");
+  const float modelOptionsWidth = std::min(UI::Px(280.0f), ImGui::GetIO().DisplaySize.x * 0.9f);
+  ImGui::SetNextWindowSizeConstraints({modelOptionsWidth, 0}, {modelOptionsWidth, FLT_MAX});
+  if (ImGui::BeginPopup("PreviewModelOptions")) {
+    UI::SectionHeader("Preview Model");
+    DrawAgentSelector(slot);
+    constexpr const char *motions[]{"Still", "Idle", "Look around"};
+    UI::Combo("Animation", &s_motion, motions, IM_ARRAYSIZE(motions));
+    ImGui::EndPopup();
+  }
+  slot.model.SetMotion(static_cast<PreviewMotion>(s_motion));
 
   // Keep the stage useful in short windows. The preview pane can scroll on its own if needed.
   const ImVec2 pos = ImGui::GetCursorScreenPos();
@@ -175,7 +189,7 @@ void DrawPlayerPreview(const Config::GlobalSettings &settings, const Genesis::Pa
   const ImVec2 end{pos.x + size.x, pos.y + size.y};
   auto &draw = *ImGui::GetWindowDrawList();
   draw.PushClipRect(pos, end, true);
-  draw.AddRectFilled(pos, end, Genesis::Ink(palette.shade, 0.56f), UI::Px(12.0f));
+  draw.AddRectFilled(pos, end, Genesis::Ink(palette.shade), UI::Px(12.0f));
   draw.AddRect(pos, end, Genesis::Ink(palette.highlight, 0.17f), UI::Px(12.0f));
 
   const bool enabled = settings.esp.enabled && (!s_teammate || settings.esp.showTeammates);
@@ -183,19 +197,15 @@ void DrawPlayerPreview(const Config::GlobalSettings &settings, const Genesis::Pa
   if (settings.esp.enabled && s_teammate && !settings.esp.showTeammates) status = "Team overlay hidden";
 
   const float scale = std::min({(size.x - UI::Px(26.0f)) / 112.0f,
-                               (size.y - UI::Px(72.0f)) / 205.0f, UI::Px(1.32f)});
+                               (size.y - UI::Px(72.0f)) / 205.0f, UI::Px(2.2f)});
   const ImVec2 center{pos.x + size.x * 0.5f, pos.y + size.y * 0.50f - UI::Px(9.0f)};
-  const float grid = UI::Px(24.0f);
-  for (float y = pos.y + grid; y < end.y - UI::Px(10.0f); y += grid) {
-    draw.AddLine({pos.x + UI::Px(10.0f), y}, {end.x - UI::Px(10.0f), y},
-                 Genesis::Ink(palette.highlight, 0.09f));
-  }
-  draw.AddLine({center.x, pos.y + UI::Px(10.0f)}, {center.x, end.y - UI::Px(10.0f)},
-               Genesis::Ink(palette.highlight, 0.16f));
+  draw.AddEllipseFilled({center.x, center.y + 86.0f * scale},
+      {43.0f * scale, 8.0f * scale}, IM_COL32(0, 0, 0, 115));
   if (scale > 0 && ImGui::IsItemVisible()) {
     const ImVec2 lo{center.x - 49.0f * scale, center.y - 100.0f * scale};
     const ImVec2 hi{center.x + 49.0f * scale, center.y + 82.0f * scale};
     const bool dragging = ImGui::IsItemActive();
+    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) slot.model.ResetOrbit();
     const float dragDelta = dragging && !ImGui::IsItemActivated() ? ImGui::GetIO().MouseDelta.x : 0.0f;
     auto *device = Renderer::GetDevice();
     const bool ready = device && slot.model.Draw(*device, draw, lo, hi, dragDelta);
@@ -204,6 +214,9 @@ void DrawPlayerPreview(const Config::GlobalSettings &settings, const Genesis::Pa
       CenterLabel(draw, center.x, center.y - UI::Px(6.0f), Genesis::Ink(palette.highlight, 0.8f),
                   "Model unavailable");
     }
+    if (ready && enabled && settings.esp.showBones &&
+        (settings.esp.skeletonMaxDistance <= 0 || settings.esp.skeletonMaxDistance >= (s_teammate ? 24 : 18)))
+      slot.model.DrawSkeleton(draw, lo, hi, settings.esp.boneColor, settings.esp.skeletonOutline);
     if (enabled) DrawSample(draw, lo, hi, end, scale, settings.esp, palette);
   }
   draw.PopClipRect();

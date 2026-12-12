@@ -1,6 +1,9 @@
 #include "launcher/chrome.h"
 #include "launcher/session.h"
+#include "utils/session_log_path.h"
 #include <cstdio>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <string_view>
 #include <thread>
@@ -139,9 +142,15 @@ struct OverlayFixture {
     ~OverlayFixture() {
         std::error_code error;
         std::filesystem::remove(program, error);
+        std::filesystem::remove(program.parent_path() / Utils::kSessionLogName, error);
         std::filesystem::remove(program.parent_path(), error);
     }
 };
+
+std::string ReadSessionFile(const std::filesystem::path &program) {
+    std::ifstream file(program.parent_path() / Utils::kSessionLogName, std::ios::binary);
+    return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
 
 struct TestProcess {
     Handle handle;
@@ -200,6 +209,13 @@ int main(int argc, char **argv) {
         std::printf("stdout pid=%lu\n", GetCurrentProcessId());
         std::fflush(stdout);
         std::fputs("stderr ready\n", stderr);
+        if (GetEnvironmentVariableW(L"GENESIS_TEST_LONG_LOG", nullptr, 0)) {
+            const auto payload = std::string(1024, 'x') + '\n';
+            std::fputs("first retained disk line\n", stdout);
+            for (int i = 0; i < 520; ++i) std::fputs(payload.c_str(), stdout);
+            std::fputs("last live disk line\n", stdout);
+            std::fflush(stdout);
+        }
         if (GetEnvironmentVariableW(L"GENESIS_TEST_HANG_OVERLAY", nullptr, 0)) {
             Sleep(35000);
             return 0;
@@ -265,6 +281,7 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    std::string previousOutput;
     for (int cycle = 0; cycle < 2; ++cycle) {
         if (!session.Start(overlayProgram) || session.Pid() == 0 || !session.Log().empty() ||
             session.Phase() != Genesis::OverlayPhase::Starting ||
@@ -275,6 +292,14 @@ int main(int argc, char **argv) {
         if (!WaitForLiveLog(session) ||
             session.Log().find("last log line") != std::string::npos) {
             std::puts("Live log was missing or contained data from the preceding launch");
+            return 1;
+        }
+        const auto ownOutput = "stdout pid=" + std::to_string(session.Pid());
+        const auto disk = ReadSessionFile(overlayProgram);
+        if (disk.find(ownOutput) == std::string::npos || disk.find("stderr ready") == std::string::npos ||
+            disk.find("last log line") != std::string::npos ||
+            (!previousOutput.empty() && disk.find(previousOutput) != std::string::npos)) {
+            std::puts("Session file did not replace the previous run or record both streams live");
             return 1;
         }
         const Handle overlay(OpenProcess(SYNCHRONIZE, FALSE, session.Pid()));
@@ -288,6 +313,34 @@ int main(int argc, char **argv) {
             std::puts("Unload did not finish the whole group");
             return 1;
         }
+        if (ReadSessionFile(overlayProgram).find("last log line") == std::string::npos) {
+            std::puts("Session file lost the shutdown output");
+            return 1;
+        }
+        previousOutput = ownOutput;
+    }
+
+    SetEnvironmentVariableW(L"GENESIS_TEST_LONG_LOG", L"1");
+    const bool longSession = session.Start(overlayProgram);
+    SetEnvironmentVariableW(L"GENESIS_TEST_LONG_LOG", nullptr);
+    if (!longSession) return 1;
+    const auto logDeadline = std::chrono::steady_clock::now() + 4s;
+    while (session.Log().find("last live disk line") == std::string::npos &&
+           std::chrono::steady_clock::now() < logDeadline) {
+        session.Poll();
+        Sleep(10);
+    }
+    session.Stop();
+    if (!WaitUntilUnloaded(session, 4s)) return 1;
+    const auto fullLog = ReadSessionFile(overlayProgram);
+    Launcher::Session reopened;
+    reopened.LoadLastLog(overlayProgram);
+    if (fullLog.find("first retained disk line") == std::string::npos ||
+        fullLog.find("last live disk line") == std::string::npos ||
+        reopened.Log().find("last log line") == std::string::npos ||
+        reopened.Log().find("first retained disk line") != std::string::npos) {
+        std::puts("Reloaded history did not retain the last session and the full file");
+        return 1;
     }
 
     Handle overlayOnClose;

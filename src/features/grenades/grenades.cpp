@@ -168,7 +168,14 @@ void Grenades::Render(const FeatureFrame &frame,Render::DrawList &draw) {
   else if(s.preview&&!game.grenades.held.valid)status+=game.grenades.heldReadComplete ? " | Equip a grenade" : " | Active grenade read unavailable";
   if (s.projectiles&&!game.grenades.projectileSchemaAvailable) status+=" | Projectile schema unavailable";
   else if (s.projectiles&&!game.grenades.projectileReadComplete) status+=" | Projectile scan incomplete";
-  if (s.labels||(!game.grenades.heldSchemaAvailable&&s.preview)) draw.AddText(18,static_cast<float>(Render::Overlay::GetGameHeight())-44,status.c_str(),color);
+  const bool heldUnavailable = s.preview &&
+      (!game.grenades.heldSchemaAvailable || !game.grenades.heldReadComplete);
+  const bool projectilesUnavailable = s.projectiles &&
+      (!game.grenades.projectileSchemaAvailable || !game.grenades.projectileReadComplete);
+  const bool collisionUnavailable = attempted_ && !pending_.valid() && !world_ &&
+      !stop_.stop_requested() && (s.preview || s.projectiles);
+  if (s.labels || heldUnavailable || projectilesUnavailable || collisionUnavailable)
+    draw.AddText(18, static_cast<float>(Render::Overlay::GetGameHeight()) - 44, status.c_str(), color);
   if(!world_)return;
   if (s.preview&&previews_.Live()) DrawPath(previews_.Current(),previews_.CurrentKind(),game,s,draw,s.previewColor,false);
   if(s.preview)for(const auto &released:previews_.ReleasedPaths()) {

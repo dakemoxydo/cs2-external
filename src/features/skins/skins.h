@@ -15,8 +15,8 @@ public:
   std::string_view GetName() override { return "Skins"; }
   void OnEnable() override;
   void OnDisable() override;
-  static std::string Status();
-  static void Retry();
+  static CosmeticUpdateStatus Status();
+  static void Retry(CosmeticRefresh refresh = CosmeticRefresh::All);
 private:
   ButterflyModel butterfly_;
 };

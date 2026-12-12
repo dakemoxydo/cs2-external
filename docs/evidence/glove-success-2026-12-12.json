@@ -1,0 +1,199 @@
+{
+  "schema": "cs2overlay.glove-success-evidence.v1",
+  "observed_date": "2026-12-12",
+  "source_archive": "build/Release/logs/gloves-20261212T123805507Z-29172-1.jsonl",
+  "frozen_archive": "docs/evidence/glove-success-2026-12-12.jsonl",
+  "sha256": "C76AEDB1531B88127B18FCC7F378C5538C478B5B9E3752E35F69C20DCF0CE19C",
+  "record_count": 127,
+  "sequence_contiguous": true,
+  "session_end_present": false,
+  "scope": "Frozen observed prefix; original session was not marked ended. Preserve awaiting_user fields unchanged.",
+  "session": "20261212T123805507Z-29172-1",
+  "first_utc": "2026-12-12T12:38:05.508Z",
+  "last_utc": "2026-12-12T12:40:16.603Z",
+  "events": {
+    "session_start": 1,
+    "execution_mode": 1,
+    "sampling_window": 7,
+    "snapshot": 98,
+    "dispatch_request": 3,
+    "phase": 6,
+    "callback_return": 6,
+    "item_readback_passed": 3,
+    "sampling_window_complete": 2
+  },
+  "snapshot_count": 98,
+  "all_snapshots_captured": true,
+  "all_snapshots_active_mode": true,
+  "target_instances": [
+    [
+      33040,
+      134415525752391395
+    ]
+  ],
+  "client_identities": [
+    [
+      1796674819,
+      43606016
+    ]
+  ],
+  "operations": [
+    {
+      "operation": 2,
+      "request_sequence": 7,
+      "callback_sequence": 9,
+      "readback_sequence": 10,
+      "attempt": 1,
+      "team": 2,
+      "agent_model": "agents/models/tm_phoenix/tm_phoenix.vmdl",
+      "definition": 4725,
+      "paint": 10085,
+      "catalog_name": "Broken Fang Gloves | Jade",
+      "seed": 0,
+      "wear": 0.05999999865889549,
+      "callback_result": 0,
+      "scheduler_exit": 0,
+      "default_gloves_visible_at_callback_return": false,
+      "post_readback_snapshot_count": 30,
+      "post_readback_world_model_counts": {
+        "agents/models/shared/arms/glove_brokenfang/glove_brokenfang.vmdl": 30
+      }
+    },
+    {
+      "operation": 4,
+      "request_sequence": 47,
+      "callback_sequence": 49,
+      "readback_sequence": 50,
+      "attempt": 1,
+      "team": 2,
+      "agent_model": "agents/models/tm_phoenix/tm_phoenix.vmdl",
+      "definition": 5034,
+      "paint": 1438,
+      "catalog_name": "Specialist Gloves | Pillow Punchers",
+      "seed": 0,
+      "wear": 0.05999999865889549,
+      "callback_result": 0,
+      "scheduler_exit": 0,
+      "default_gloves_visible_at_callback_return": false,
+      "post_readback_snapshot_count": 27,
+      "post_readback_world_model_counts": {
+        "agents/models/shared/arms/glove_specialist/glove_specialist.vmdl": 27
+      }
+    },
+    {
+      "operation": 7,
+      "request_sequence": 92,
+      "callback_sequence": 94,
+      "readback_sequence": 95,
+      "attempt": 1,
+      "team": 2,
+      "agent_model": "agents/models/tm_jungle_raider/tm_jungle_raider_variantb2.vmdl",
+      "definition": 5034,
+      "paint": 1438,
+      "catalog_name": "Specialist Gloves | Pillow Punchers",
+      "seed": 0,
+      "wear": 0.05999999865889549,
+      "callback_result": 0,
+      "scheduler_exit": 0,
+      "default_gloves_visible_at_callback_return": false,
+      "post_readback_snapshot_count": 30,
+      "post_readback_world_model_counts": {
+        "agents/models/shared/arms/glove_specialist/glove_specialist.vmdl": 30
+      }
+    }
+  ],
+  "user_acceptance": {
+    "source": "User message in the current chat following delivery of the bodygroup repair",
+    "date": "2026-12-12",
+    "original_keyboard_text": "GJKEXBKJCM JNKBXYJ",
+    "decoded_russian": "ПОЛУЧИЛОСЬ ОТЛИЧНО",
+    "scope": "User confirmed that the delivered glove change worked; no separate per-selection visual verdict or animation timing was supplied."
+  },
+  "limitations": [
+    "No independent frame/pixel observation; user confirmation is recorded separately",
+    "No completed session-end record in the frozen prefix",
+    "One alternate T-agent transition is recorded; CT, all agents, respawn and resource-pending outcomes are not established",
+    "Loaded overlay image hash was not independently captured",
+    "Snapshot-level captured status does not erase nested unavailable actor/model observations"
+  ],
+  "callbacks": [
+    {
+      "sequence": 9,
+      "operation": 2,
+      "kind": "gloves",
+      "result": 0,
+      "scheduler_exit": 0,
+      "utc": "2026-12-12T12:38:18.720Z"
+    },
+    {
+      "sequence": 49,
+      "operation": 4,
+      "kind": "gloves",
+      "result": 0,
+      "scheduler_exit": 0,
+      "utc": "2026-12-12T12:39:13.092Z"
+    },
+    {
+      "sequence": 80,
+      "operation": 5,
+      "kind": "knife",
+      "result": 0,
+      "scheduler_exit": 0,
+      "utc": "2026-12-12T12:39:41.508Z"
+    },
+    {
+      "sequence": 81,
+      "operation": 5,
+      "kind": "paint",
+      "result": 0,
+      "scheduler_exit": 0,
+      "utc": "2026-12-12T12:39:41.532Z"
+    },
+    {
+      "sequence": 88,
+      "operation": 6,
+      "kind": "agent",
+      "result": 0,
+      "scheduler_exit": 0,
+      "utc": "2026-12-12T12:39:46.127Z"
+    },
+    {
+      "sequence": 94,
+      "operation": 7,
+      "kind": "gloves",
+      "result": 0,
+      "scheduler_exit": 0,
+      "utc": "2026-12-12T12:39:46.156Z"
+    }
+  ],
+  "world_actor_resolution_counts": [
+    {
+      "native_status": "missing",
+      "sdk_status": "missing",
+      "count": 2
+    },
+    {
+      "native_status": "captured",
+      "sdk_status": "captured",
+      "count": 95
+    },
+    {
+      "native_status": "captured",
+      "sdk_status": "unavailable",
+      "count": 1
+    }
+  ],
+  "last_paint_attribute": {
+    "current": {
+      "bits": "0x44B3C000",
+      "finite": true,
+      "value": 1438.0
+    },
+    "index": 6,
+    "initial": {
+      "bits": "0x461D9400",
+      "finite": true,
+      "value": 10085.0
+    }
+  }
+}

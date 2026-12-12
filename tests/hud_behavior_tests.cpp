@@ -7,10 +7,13 @@
 #include "render/draw/draw_list.h"
 #include "render/menu/menu.h"
 #include "render/overlay/overlay.h"
+#include "utils/logger.h"
 #include "physics_glb_fixture.h"
 #include <imgui_internal.h>
 #include <cmath>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <stdexcept>
 #include <thread>
@@ -23,6 +26,34 @@ void Require(bool condition, const char *message) {
 void BeginFrame() { ImGui::GetIO().DeltaTime = 1.0f / 60.0f; ImGui::NewFrame(); }
 void EndFrame() { ImGui::Render(); }
 int BackgroundVertices() { return ImGui::GetBackgroundDrawList()->VtxBuffer.Size; }
+
+void CheckDirectLog() {
+  const auto path = std::filesystem::current_path() /
+      ("direct-session-test-" + std::to_string(GetCurrentProcessId()) + ".log");
+  struct Cleanup {
+    std::filesystem::path path;
+    ~Cleanup() {
+      Utils::Logger::Shutdown();
+      std::error_code error;
+      std::filesystem::remove(path, error);
+    }
+  } cleanup{path};
+  Utils::Logger::Init(path);
+  std::cout << "earlier session\n";
+  Utils::Logger::Shutdown();
+  Utils::Logger::Init(path);
+  std::cout << "direct standard output\n";
+  std::cerr << "direct standard error\n";
+  const auto message = std::string(1200, 'x') + " end of debug line";
+  Utils::Logger::Debug("%s", message.c_str());
+  std::ifstream file(path, std::ios::binary);
+  const std::string log{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+  Require(log.find("earlier session") == std::string::npos, "Direct launch retained previous logs");
+  Require(log.find("direct standard output") != std::string::npos &&
+          log.find("direct standard error") != std::string::npos &&
+          log.find("[DEBUG] " + message) != std::string::npos,
+          "Direct session did not persist both streams and the full debug line");
+}
 }
 namespace Render {
 bool Menu::IsOpen() { return false; }
@@ -31,6 +62,7 @@ int Overlay::GetGameHeight() { return 600; }
 }
 
 int main() try {
+  CheckDirectLog();
   Render::DrawList draw;
   float white[]{1, 1, 1, 1};
   // These calls used to dereference a missing ImGui context despite their null guard.
@@ -141,9 +173,18 @@ int main() try {
   projectile.address = 10; projectile.identity = 11;
   projectile.kind = Features::Grenade::Kind::HE; projectile.position = {0, 0, 10};
   game.grenades.projectiles = {projectile};
+  game.grenades.projectileSchemaAvailable = true;
+  game.grenades.projectileReadComplete = true;
   grenades.Update({game, settings});
   BeginFrame(); grenades.Render({game, settings}, draw);
   Require(BackgroundVertices()==0,"Grenade geometry rendered before the map was ready");EndFrame();
+  game.grenades.projectileReadComplete = false;
+  BeginFrame(); grenades.Render({game, settings}, draw);
+  Require(BackgroundVertices() > 0, "Grenade data warning was hidden in Minimal mode");
+  for (const auto &vertex : ImGui::GetBackgroundDrawList()->VtxBuffer)
+    Require(vertex.pos.y > 540, "Incomplete grenade data produced geometry before the map was ready");
+  EndFrame();
+  game.grenades.projectileReadComplete = true;
   game.mapName=fixtureName;
   const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
   while(!grenades.MapReady()&&std::chrono::steady_clock::now()<deadline) {

@@ -75,9 +75,31 @@ def inspect(data):
     # These are static references, not an assertion that the refresh ran in CS2.
     has_read = any(ref["instruction"].startswith("cmp ") for ref in references)
     has_write = any(ref["instruction"].startswith("mov byte ptr ") for ref in references)
+    # Private visual-state contract recovered in the same client. Decode from
+    # unwind boundaries and require the observed instructions byte-for-byte.
+    visual_checks = (
+        ("constructor_handle", 0xC5A84D, "c7 87 f8 15 00 00 ff ff ff ff"),
+        ("constructor_owner", 0xC5A8F4, "48 89 bf a8 16 00 00"),
+        ("update_argument", 0xC63AA4, "48 8d 8b f8 15 00 00"),
+        ("update_owner_read", 0xC608B5, "4c 8b b1 b0 00 00 00"),
+        ("update_handle_commit", 0xC610D5, "41 89 37"),
+    )
+    visual = {"state_offset": 0x15F8, "owner_offset": 0xB0, "instructions": {}}
+    for label, site, expected in visual_checks:
+        index = bisect_right(starts, site) - 1
+        instruction = None
+        if index >= 0 and site < functions[index][1]:
+            start, end = functions[index]
+            instruction = next((i for i in dis.disasm(image.pe.get_data(start, end-start), image.base+start)
+                                if i.address-image.base == site), None)
+        good = instruction is not None and bytes(instruction.bytes) == bytes.fromhex(expected)
+        visual["instructions"][label] = {"instruction_rva": hex(site), "valid": good,
+            "instruction": f"{instruction.mnemonic} {instruction.op_str}" if instruction else None}
+        matched &= good
     return {"format": "cs2overlay.glove-fields.v1", "observed_utc": datetime.now(timezone.utc).isoformat(),
         "sha256": sha, "timestamp": image.pe.FILE_HEADER.TimeDateStamp,
         "image_size": image.pe.OPTIONAL_HEADER.SizeOfImage, "fields": fields, "references": references,
+        "visual_contract": visual,
         "static_check": "passed" if matched and has_read and has_write else "failed",
         "runtime_observation": "not run",
         "limits": ["Schema offsets are relative to the named object, instruction addresses are image RVAs",

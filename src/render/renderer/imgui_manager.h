@@ -15,6 +15,7 @@ public:
   static void Render();
   static constexpr float kFpsBadgeBottom = 36.0f;
   static ImFont *GetMenuFont();
+  static ImFont *GetHeadingFont();
   static const Genesis::GlassBackground &GetMenuBackground();
 };
 } // namespace Render

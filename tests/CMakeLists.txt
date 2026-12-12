@@ -163,6 +163,7 @@ add_test(NAME cs2overlay.weapon_inventory COMMAND cs2overlay_weapon_inventory_te
 
 add_executable(cs2overlay_skin_call_tests
   skin_call_program_tests.cpp
+  ${CMAKE_SOURCE_DIR}/src/features/skins/weapon_visual_state.cpp
   ${CMAKE_SOURCE_DIR}/src/features/skins/skin_call_program.cpp
   ${CMAKE_SOURCE_DIR}/src/features/skins/glove_state.cpp
   ${CMAKE_SOURCE_DIR}/src/features/skins/skin_image.cpp
@@ -183,6 +184,20 @@ if(MSVC)
   target_compile_options(cs2overlay_glove_state_tests PRIVATE /W4 /utf-8 /permissive-)
 endif()
 add_test(NAME cs2overlay.glove_state COMMAND cs2overlay_glove_state_tests)
+
+add_executable(cs2overlay_glove_diagnostics_tests
+  glove_diagnostics_tests.cpp
+  ${CMAKE_SOURCE_DIR}/src/features/skins/glove_diagnostics.cpp
+  ${CMAKE_SOURCE_DIR}/src/features/skins/glove_state.cpp
+  ${CMAKE_SOURCE_DIR}/src/utils/logger.cpp)
+target_include_directories(cs2overlay_glove_diagnostics_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_definitions(cs2overlay_glove_diagnostics_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_link_libraries(cs2overlay_glove_diagnostics_tests PRIVATE nlohmann_json::nlohmann_json)
+if(MSVC)
+  target_compile_options(cs2overlay_glove_diagnostics_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME cs2overlay.glove_diagnostics COMMAND cs2overlay_glove_diagnostics_tests ${CMAKE_BINARY_DIR}/glove-debug-tests)
+set_tests_properties(cs2overlay.glove_diagnostics PROPERTIES TIMEOUT 20)
 
 add_executable(cs2overlay_skins_config_tests
   skins_config_tests.cpp
@@ -287,6 +302,7 @@ add_executable(cs2overlay_skin_browser_preview
   ${CMAKE_SOURCE_DIR}/src/config/config_manager.cpp
 )
 target_include_directories(cs2overlay_skin_browser_preview PRIVATE ${CMAKE_SOURCE_DIR}/src)
+genesis_stage_fonts(cs2overlay_skin_browser_preview)
 target_compile_definitions(cs2overlay_skin_browser_preview PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_link_libraries(cs2overlay_skin_browser_preview PRIVATE genesis_glass nlohmann_json::nlohmann_json)
 if(MSVC)
@@ -298,6 +314,37 @@ add_test(NAME cs2overlay.skin_browser COMMAND cs2overlay_skin_browser_preview ${
 set_tests_properties(cs2overlay.skin_browser PROPERTIES TIMEOUT 30)
 
 find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+
+add_executable(cs2overlay_menu_preview
+  menu_preview.cpp
+  ${CMAKE_SOURCE_DIR}/src/render/menu/menu.cpp
+  ${CMAKE_SOURCE_DIR}/src/render/menu/menu_theme.cpp
+  ${CMAKE_SOURCE_DIR}/src/render/menu/ui_components.cpp
+  ${CMAKE_SOURCE_DIR}/src/render/menu/tab_visuals.cpp
+  ${CMAKE_SOURCE_DIR}/src/render/menu/visual_aids.cpp
+  ${CMAKE_SOURCE_DIR}/src/render/menu/tab_legit.cpp
+  ${CMAKE_SOURCE_DIR}/src/render/menu/tab_settings.cpp
+  ${CMAKE_SOURCE_DIR}/src/render/menu/tab_skins.cpp
+  ${CMAKE_SOURCE_DIR}/src/render/menu/player_preview.cpp
+  ${CMAKE_SOURCE_DIR}/src/render/menu/cosmetic_images.cpp
+  ${CMAKE_SOURCE_DIR}/src/render/model_preview.cpp
+  ${CMAKE_SOURCE_DIR}/src/features/skins/cosmetic_catalog.cpp
+  ${CMAKE_SOURCE_DIR}/src/features/esp/bullet_effects.cpp
+  ${CMAKE_SOURCE_DIR}/src/core/world/collision_world.cpp
+  ${CMAKE_SOURCE_DIR}/src/core/world/map_geometry.cpp
+  ${CMAKE_SOURCE_DIR}/src/render/draw/draw_list.cpp
+  ${CMAKE_SOURCE_DIR}/src/config/config_manager.cpp
+)
+target_include_directories(cs2overlay_menu_preview PRIVATE ${CMAKE_SOURCE_DIR}/src)
+genesis_stage_fonts(cs2overlay_menu_preview)
+target_compile_definitions(cs2overlay_menu_preview PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_link_libraries(cs2overlay_menu_preview PRIVATE genesis_glass nlohmann_json::nlohmann_json windowscodecs)
+if(MSVC)
+  target_compile_options(cs2overlay_menu_preview PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME cs2overlay.menu_layout COMMAND cs2overlay_menu_preview ${CMAKE_BINARY_DIR}/menu-preview)
+set_tests_properties(cs2overlay.menu_layout PROPERTIES TIMEOUT 60)
+
 add_executable(cs2overlay_map_geometry_compare map_geometry_compare.cpp ${CMAKE_SOURCE_DIR}/src/core/world/map_geometry.cpp)
 target_include_directories(cs2overlay_map_geometry_compare PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_compile_definitions(cs2overlay_map_geometry_compare PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)

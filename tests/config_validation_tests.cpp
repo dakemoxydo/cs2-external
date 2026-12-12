@@ -45,6 +45,11 @@ int main() try {
     s.esp.healthBarStyle = Features::HealthBarStyle::Bottom;
     s.grenades.enabled = true;
     s.grenades.preview = false;
+    s.grenades.projectiles = true;
+    s.grenades.trails = false;
+    s.grenades.futurePaths = true;
+    s.grenades.labels = false;
+    s.grenades.bounceMarkers = true;
     s.grenades.lineWidth = 3.25f;
     s.grenades.gravity = 350;
     s.grenades.releaseSeconds = 4.5f;
@@ -56,6 +61,10 @@ int main() try {
     s.esp.bulletTracerAccentColor[2] = 0.63f;
     s.esp.bulletImpactLife = 1.25f;
     s.esp.bulletTracerMuzzleX = 0.68f;s.esp.bulletTracerMuzzleY = 0.70f;
+    s.rcs.pitchStrength = 0.65f;
+    s.rcs.yawStrength = 1.25f;
+    s.chams.mapOcclusion = false;
+    s.chams.visibleCheck = true;
   });
   Require(Config::ConfigManager::Save(name), "Cannot save validation profile");
   for (const char *payload : {
@@ -89,6 +98,10 @@ int main() try {
           actual.esp.bulletTracerAccentColor[2]==0.63f, "Tracer settings or independent lifecycle lost during round trip");
   Require(actual.grenades.enabled && !actual.grenades.preview && actual.grenades.lineWidth == 3.25f &&
           actual.grenades.gravity == 350 && actual.grenades.previewColor[0] == 0.73f, "Grenade profile round trip lost values");
+  Require(actual.grenades.projectiles && !actual.grenades.trails && actual.grenades.futurePaths &&
+          !actual.grenades.labels && actual.grenades.bounceMarkers, "Custom grenade mode did not survive a profile round trip");
+  Require(actual.rcs.pitchStrength == 0.65f && actual.rcs.yawStrength == 1.25f &&
+          !actual.chams.mapOcclusion && actual.chams.visibleCheck, "Independent options did not survive a profile round trip");
   Require(actual.performance.fpsLimit == 144 && actual.radar.stretchType == 3 &&
           actual.esp.healthBarStyle == Features::HealthBarStyle::Bottom, "Round trip lost values");
   { std::ofstream file(path); file << R"({"esp_healthBarStyle":999})"; }

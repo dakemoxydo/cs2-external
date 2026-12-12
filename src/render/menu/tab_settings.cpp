@@ -1,6 +1,6 @@
 #include "tab_settings.h"
 #include "menu.h"
-#include "menu_theme.h"
+#include "tab_visuals.h"
 #include "ui_components.h"
 #include "config/config_manager.h"
 #include "config/settings.h"
@@ -18,7 +18,6 @@ namespace Render {
 static char s_configName[64] = "default";
 static std::vector<std::string> s_configList;
 static int s_configSelected = 0;
-static bool s_configListInitialized = false;
 
 static bool s_offsetUpdatePending = false;
 static bool s_offsetUpdateSuccess = false;
@@ -141,21 +140,12 @@ void RenderProfilesCard() {
     return;
   }
 
-  UI::SectionHeader("Appearance");
-  auto &appearance = Genesis::SharedAppearance();
-  int menuTheme = static_cast<int>(std::ranges::find(kMenuPresets, appearance.Selected()) -
-                                   kMenuPresets.begin());
-  if (UI::Combo("Theme", &menuTheme, kMenuPresetNames, IM_ARRAYSIZE(kMenuPresetNames))) {
-    appearance.Select(ThemeForPreset(menuTheme));
-  }
-  if (appearance.SaveFailed()) UI::HelpText("Could not save the shared theme.");
-
-  ImGui::Spacing();
+  if (ImGui::IsWindowAppearing()) RefreshConfigList();
   UI::SectionHeader("Profiles", "Save and load your settings.");
 
   UI::InputText("Profile Name", s_configName, sizeof(s_configName));
   if (ImGui::Button("Save profile",
-                    ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
+                    ImVec2(-FLT_MIN, 0))) {
     std::string profileName = SanitizeProfileName(s_configName);
     if (!HasNonWhitespace(profileName.c_str())) {
       s_profileActionSuccess = false;
@@ -173,30 +163,32 @@ void RenderProfilesCard() {
     }
   }
 
-  if (ImGui::Button("Refresh list",
-                    ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
-    RefreshConfigList();
-    s_profileActionSuccess = true;
-    s_profileActionMessage = "Profile list refreshed.";
-  }
-
-  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.0f, 6.0f));
-  ImGui::BeginGroup();
-  for (int i = 0; i < static_cast<int>(s_configList.size()); ++i) {
-    if (ImGui::Selectable(s_configList[i].c_str(), i == s_configSelected,
-                          ImGuiSelectableFlags_None,
-                          ImVec2(ImGui::GetContentRegionAvail().x, 0.0f))) {
-      s_configSelected = i;
-      strncpy_s(s_configName, sizeof(s_configName), s_configList[i].c_str(),
-                _TRUNCATE);
+  ImGui::Spacing();
+  UI::HelpText("Saved profiles");
+  ImGui::SameLine(0, UI::Px(10));
+  if (ImGui::SmallButton("...##ProfileListOptions")) ImGui::OpenPopup("ProfileListOptions");
+  ImGui::SetItemTooltip("Profile list options");
+  if (ImGui::BeginPopup("ProfileListOptions")) {
+    if (ImGui::Selectable("Refresh List")) {
+      RefreshConfigList();
+      s_profileActionSuccess = true;
+      s_profileActionMessage = "Profile list refreshed.";
     }
+    ImGui::EndPopup();
   }
-  ImGui::EndGroup();
-  ImGui::PopStyleVar();
+  if (ImGui::BeginChild("SavedProfiles", {0, UI::Px(132)}, ImGuiChildFlags_Borders)) {
+    for (int i = 0; i < static_cast<int>(s_configList.size()); ++i) {
+      if (ImGui::Selectable(s_configList[i].c_str(), i == s_configSelected,
+                            ImGuiSelectableFlags_None, {0, UI::Px(26)})) {
+        s_configSelected = i;
+        strncpy_s(s_configName, sizeof(s_configName), s_configList[i].c_str(), _TRUNCATE);
+      }
+    }
+    if (s_configList.empty()) UI::HelpText("No profiles yet. Enter a name and save your settings.");
+  }
+  ImGui::EndChild();
 
-  if (s_configList.empty()) {
-    UI::HelpText("No saved profiles.");
-  } else {
+  ImGui::BeginDisabled(s_configList.empty());
     if (ImGui::Button("Load profile",
                       ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
       const std::string &profileName = s_configList[s_configSelected];
@@ -212,18 +204,14 @@ void RenderProfilesCard() {
                                      : Config::ConfigManager::LastError;
       }
     }
-  }
+  ImGui::EndDisabled();
 
   DrawStatusMessage(s_profileActionMessage, false, s_profileActionSuccess);
   UI::EndCard();
 }
 
-void RenderOffsetsCard() {
-  if (!UI::BeginCard("Offsets")) {
-    return;
-  }
-
-  UI::SectionHeader("Offsets", "Remote refresh and local cache reload.");
+void RenderOffsetActions() {
+  if (!ImGui::TreeNode("Data Sources")) return;
 
   ImGui::BeginDisabled(AnyOffsetJobPending());
   if (ImGui::Button("Update Offsets From GitHub",
@@ -248,7 +236,7 @@ void RenderOffsetsCard() {
   DrawStatusMessage(s_offsetReloadMessage, s_offsetReloadPending,
                     s_offsetReloadSuccess);
 
-  UI::EndCard();
+  ImGui::TreePop();
 }
 
 void RenderPerformanceCard(Config::GlobalSettings &settings) {
@@ -270,35 +258,31 @@ void RenderPerformanceCard(Config::GlobalSettings &settings) {
     settings.performance.fpsLimit = fpsLimit;
   }
 
-  int upsLimit = settings.performance.upsLimit;
-  if (UI::SliderInt("UPS Limit", &upsLimit, 10, 500, "%d UPS")) {
-    Commit([&](auto &state) { state.performance.upsLimit = upsLimit; });
-    settings.performance.upsLimit = upsLimit;
+  if (ImGui::TreeNode("Advanced Performance")) {
+    if (UI::SliderInt("Data Update Rate", &settings.performance.upsLimit, 10, 500, "%d UPS"))
+      Commit([&](auto &state) { state.performance.upsLimit = settings.performance.upsLimit; });
+    ImGui::TreePop();
   }
 
   UI::EndCard();
 }
 
-void RenderSessionCard(Config::GlobalSettings &settings) {
-  if (!UI::BeginCard("Session")) {
-    return;
+void RenderDiagnosticsCard(Config::GlobalSettings &settings) {
+  if (!UI::BeginCard("Diagnostics")) return;
+  if (UI::Foldout("Diagnostics")) {
+    if (UI::SettingToggle("Debug Overlay", &settings.debug.enabled))
+      Commit([&](auto &state) { state.debug.enabled = settings.debug.enabled; });
+    if (settings.debug.enabled && UI::SettingToggle("Developer Mode", &settings.debug.devMode))
+      Commit([&](auto &state) { state.debug.devMode = settings.debug.devMode; });
+    RenderOffsetActions();
+    RenderVisualDiagnostics(settings);
   }
+  UI::EndCard();
+}
 
-  UI::SectionHeader("Diagnostics", "Debug surfaces and session controls.");
-
-  bool debugEnabled = settings.debug.enabled;
-  if (UI::SettingToggle("Debug Overlay", &debugEnabled)) {
-    Commit([&](auto &state) { state.debug.enabled = debugEnabled; });
-    settings.debug.enabled = debugEnabled;
-  }
-
-  bool devMode = settings.debug.devMode;
-  if (UI::SettingToggle("Developer Mode", &devMode)) {
-    Commit([&](auto &state) { state.debug.devMode = devMode; });
-    settings.debug.devMode = devMode;
-  }
-
-  UI::SectionHeader("Session", "Shutdown and emergency escape.");
+void RenderSessionCard() {
+  if (!UI::BeginCard("Session")) return;
+  UI::SectionHeader("Session");
 
   ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.62f, 0.12f, 0.12f, 1.0f));
   ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
@@ -317,30 +301,17 @@ void RenderSessionCard(Config::GlobalSettings &settings) {
 } // namespace
 
 void RenderTabSettings(int subTab) {
-  if (!s_configListInitialized) {
-    RefreshConfigList();
-    s_configListInitialized = true;
+  if (subTab == 0) {
+    RenderProfilesCard();
+    return;
   }
 
   PollOffsetJobs();
-
-  Config::GlobalSettings settings = Config::CopySettings();
-
-  UI::SettingsColumns(
-      [&] {
-      if (subTab == 0) {
-        RenderProfilesCard();
-      } else {
-        RenderPerformanceCard(settings);
-      }
-      },
-      [&] {
-      if (subTab == 0) {
-        RenderOffsetsCard();
-      } else {
-        RenderSessionCard(settings);
-      }
-      });
+  auto settings = Config::CopySettings();
+  UI::SettingsColumns([&] {
+    RenderPerformanceCard(settings);
+    RenderDiagnosticsCard(settings);
+  }, [&] { RenderSessionCard(); });
 }
 
 } // namespace Render

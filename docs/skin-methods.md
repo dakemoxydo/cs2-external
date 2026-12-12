@@ -5,6 +5,12 @@ Recorded on 2026-12-12. This is the current implementation map for the
 gloves. It records the methods behind the connected feature and the evidence
 for them. Earlier Butterfly-only reports remain historical evidence.
 
+Latest glove implementation: [native default-bodygroup repair](glove-bodygroup-repair-2026-12-12.md).
+The installed package applies cosmetics again; the user confirmed the glove
+appearance fix on 2026-12-12. Preserved runtime evidence covers two finishes and
+reapplication after one alternate T-agent. The method uses the current model's
+named bodygroup transitions; broader agent/team/lifecycle coverage remains separate.
+
 observed: the user confirmed Butterfly model replacement after the stock-token
 fix. The recorded local suite passed 23/23 checks. Neither observation establishes
 visual acceptance of every catalog item. See [verification](#verification).
@@ -52,7 +58,9 @@ flowchart TD
 
 [RenderTabSkins and Detail](../src/render/menu/tab_skins.cpp) edit a draft when
 a card is selected. Apply commits the draft with `Config::MutateSettingsVoid`,
-normalizes its numeric fields, enables its mode and requests `Skins::Retry`.
+normalizes its numeric fields, enables its mode and requests a category-specific
+`Skins::Retry` mask. Glove Apply preserves the knife controller's state; the
+explicit Retry button still resets all modes.
 Card selection alone does not dispatch a game operation. Agent Apply stores a
 team-specific definition; glove Apply stores its definition and finish together.
 
@@ -91,7 +99,7 @@ observed: the read-only static report records client SHA-256
 `1891432873ACA046F415471BEC2415410CBA73C44BAA9713DB42C37F05475373`.
 That hash is static provenance; the runtime gate uses PE identity, schema and
 binding checks, rather than calculating this whole-file hash in the target.
-The five native bindings and their instruction-level provenance are listed in
+The native bindings and their instruction-level provenance are listed in
 [the exact-client binding table](skins-main-thread-2000952.md#native-bindings-in-the-exact-client).
 Their recorded RVAs are not live addresses; runtime adds the bound module base.
 
@@ -160,6 +168,12 @@ confirmation concerns Butterfly in one session.
 
 ## Weapon and knife finishes
 
+The [Legacy firearm geometry repair](weapon-legacy-geometry-2026-12-12.md) adds
+typed catalog-v2 `legacy_model` metadata and native `body` selection for both
+world and first-person firearm models. Matching paint attributes alone no longer
+suppress a needed geometry update. Original/current resets select the current
+body; knife geometry continues through its existing model/subclass path.
+
 [TickPaint](../src/features/skins/knife_model.cpp) captures owned weapon instances,
 including holstered ones, and looks up their enabled per-definition settings.
 [BuildWeaponPaintProgram](../src/features/skins/skin_call_program.cpp) implements
@@ -190,6 +204,13 @@ this client profile: count at item + `0x210`, data pointer at + `0x218`, stride
 `0x48`, attribute index at entry + `0x30`, current/initial values at + `0x34/0x38`.
 Counts are bounded to 64; failed reads are not a match. Counter readback checks
 the fallback value; this is not visual proof of StatTrak display/removal.
+
+observed (2026-12-12): the exact client's setter at RVA `0x11A2E20`
+updates an existing attribute at `0x11A3056` by writing only current value
+`+0x34`; its initial value `+0x38` remains historical. Readback compares the
+current value only. Requiring both values to match incorrectly paused successful
+finish changes. The regression fixture failed before this repair and passed
+after it. This shared readback repair applies to gloves and weapon finishes.
 
 Original is an enabled selection with paint kit zero. It requests the same
 native attribute/material update to reset paint already present. Merely
@@ -223,7 +244,15 @@ health and the captured definition/initialized state before mutation. It then:
 1. Sets initialized false, the chosen glove definition, item ID high/low to
    `-1` and quality to `3`.
 2. Uses the native setter for paint, seed and wear; gloves do not use StatTrak.
-3. Sets initialized true and `m_bNeedToReApplyGloves` at pawn + `0x179D` to one.
+3. Sets initialized true and calls the native default-glove switch with false,
+   resolving the current model's first/third-person hide-default choice.
+4. Sets `m_bNeedToReApplyGloves` at pawn + `0x179D` to one, then calls the
+   current client's native visual updater on pawn + `0x15F8` on the
+   same SDL main-thread callback. This method owns glove-entity recreation and
+   material setup. The owner pointer at state + `0xB0` must equal the captured
+   pawn both before dispatch and inside the callback, before mutation.
+5. Queries the native default-glove gate and resulting handle. Restored defaults
+   or absent handles produce a bounded resource-pending retry, not success.
 
 observed: the exact DLL's schema and decoded flag readers/writers are retained
 in `build/glove-field-inspection.json`. The [glove evidence table](#glove-evidence)
@@ -232,8 +261,172 @@ invalidation or arbitrary account ID was imported from older references.
 
 Readback checks definition, initialized state, IDs, quality and native
 attributes 6/7/8. The game may have consumed the refresh flag already, so zero
-after completion is acceptable. A matching item is not rewritten. All 94
+after completion is acceptable. A matching item is not rewritten after a
+completed application, but Apply/Retry, a new process or a changed selection
+requests one native refresh even if the item attributes already match. All 94
 catalog finishes map to the eight supported glove definitions.
+
+observed: `build/Release/cs2overlay.log` recorded a returned glove call followed
+by failed readback at `07:32:07.259` on 2026-12-12. The original message did not
+identify a field, so attribution of that session to the historical-initial-value
+defect remains derived, not confirmed by a live field capture. Failures now name
+the mismatched field/current/expected value or unavailable read. The original
+session is preserved in `build/glove-fix/session-before.log`.
+
+Repair verification (2026-12-12, repository root): Release x64 build passed;
+`ctest --test-dir build -C Release --output-on-failure --no-tests=error
+--output-junit glove-fix/ctest.xml` passed 26/26 checks in 31.24 seconds.
+Build/install used the commands in [Verification](#verification). Evidence is in
+`build/glove-fix/build.log`, `ctest.log`, `ctest.xml`, `install.log` and
+`setter-disassembly.txt`. `artifacts.json` confirms identical built/installed
+overlay SHA-256 values. Start `build/Release/GenesisLauncher.exe` for the live
+visual check; that check remains not run.
+
+observed follow-up: the user reported unchanged hands after the first repair.
+The session `07:55:08.017`..`07:55:55.350` used the same PID 26268 and recorded
+binding resolution twice, without a cosmetic error. That version logged neither
+successful dispatch nor completion; absence of those entries does not establish
+non-execution. The session is preserved in
+`build/glove-refresh-fix/session-before.log`.
+
+derived: `TickGloves` returned immediately on matching attributes even after
+Apply/Retry reset its attempt count. Values from the earlier session could
+therefore suppress a fresh refresh request. The controller now performs one
+application for a matching item after that reset, then suppresses repeated
+matching writes. The existing three-attempt limit and failed-read checks remain.
+`Gloves:` log lines record waiting/disabled states, dispatch inputs/reason,
+completion readback and subsequent refresh-flag state. Repeated identical phase
+messages are suppressed. Flag consumption and matching attributes still do not
+prove visual acceptance. Local callback fixtures exercise reapplication for all
+eight glove definitions; live rendering after this second repair is not run.
+
+Second repair verification (2026-12-12, repository root): Release x64 build and
+installation passed using the [Verification](#verification) commands;
+`ctest --test-dir build -C Release --output-on-failure --no-tests=error
+--output-junit glove-refresh-fix/ctest.xml` passed 26/26 checks in 31.43 seconds.
+Logs/results are in `build/glove-refresh-fix/build.log`, `ctest.log`, `ctest.xml`,
+`install.log` and `artifacts.json`; built/installed overlay hashes match. The
+controller's matching-state scheduling change received static review; the local
+ABI fixture verifies refresh emission, not a live controller/game session.
+Next check: start `build/Release/GenesisLauncher.exe`, apply a glove finish as a
+living T/CT player with an owned weapon, observe hands and retain all `Gloves:`
+lines from the new session. If readback passes and `refresh_flag` is consumed
+without changed hands, the remaining unknown is native visual/resource state;
+that requires a matched live capture rather than another attribute comparison.
+
+observed follow-up at `08:21:04.849` (2026-12-12): definition 5031, paint 1401,
+seed 0 and wear 0.06 passed readback; at `08:21:05.081` the refresh flag was zero.
+This establishes item-state readback and a cleared flag, not successful spawning
+or rendering. The complete session is in
+`build/glove-visual-analysis/session-before.log`.
+
+The next repair calls the actual native visual updater rather than waiting for
+a flag-driven update. observed static provenance for the exact client SHA-256
+`1891432873ACA046F415471BEC2415410CBA73C44BAA9713DB42C37F05475373`:
+
+| Value or operation | Kind/base | Evidence RVA |
+| --- | --- | --- |
+| Visual state at `0x15F8` | Pawn-relative private subobject | Constructor handle initialization `0xC5A84D`; update argument `0xC63AA4` |
+| Owner at state + `0xB0` | Pointer, pawn + `0x16A8` | Constructor `0xC5A8F4`; updater read `0xC608B5` |
+| Native visual updater `0xC608A0` | Client function RVA, Win64 `void(state*)` | Direct call `0xC63AAB`; unique entry signature and unwind metadata |
+| Created glove handle | Full entity handle at state + zero | Native commit `0xC610D5` |
+| Material setup | Native operation on created glove entity | Updater `0xC614B7`..`0xC614CD` |
+
+The native routine can clear the flag before resource checks (`0xC60A39` before
+`0xC60A82` onward), so a cleared flag cannot serve as visual success. New
+`CaptureGloveVisual` diagnostics read the full glove handle, validate entity
+serial/owner and read its scene-node model name, rechecking identity afterward.
+Absent and unavailable captures remain separate states. A model-name capture
+still does not prove that the rendered materials/pixels changed.
+
+Static checks now validate the updater entry/call and private layout against
+the exact DLL. Commands from the repository root:
+
+```powershell
+python scripts/inspect_cosmetic_calls.py --game 'F:/SteamLibrary/steamapps/common/Counter-Strike Global Offensive' --output build/glove-visual-analysis/cosmetic-call-inspection.json
+python scripts/inspect_glove_fields.py --client 'F:/SteamLibrary/steamapps/common/Counter-Strike Global Offensive/game/csgo/bin/win64/client.dll' --output build/glove-visual-analysis/glove-fields.json
+```
+
+The chosen Driver Gloves / Dragon Fists selection exists in the installed VPK:
+`items["5031"].model_player` names
+`agents/models/shared/arms/glove_slick/glove_slick.vmdl`, and
+`paint_kits["1401"].composite_material_path` names
+`gloves/paints/volatile_02/glove_driver_dragon_scale_red.vcompmat`. Read-only
+Source2Viewer CLI 21.2.7894 extraction is retained as `items_game.txt` and
+`items_game.flat.txt` under `build/glove-visual-analysis`; no installed game
+resource was changed. The older reference's scene-event key `0xF143B82A` had no
+decoded immediate references in the inspected image and was not imported.
+
+Visual-updater repair verification (2026-12-12, repository root): both static
+inspection commands passed, Release x64 build and installation passed, and
+`ctest --test-dir build -C Release --output-on-failure --no-tests=error
+--output-junit glove-visual-analysis/ctest.xml` passed 26/26 checks in 32.44
+seconds. `build/glove-visual-analysis/artifacts.json` records matching
+built/installed overlay hashes. `selected-resources.txt` records both compiled
+model and composite-material entries present in the installed VPK. Local ABI
+tests execute the new native-call contract for all eight glove types, including
+reapplication and stale-owner rejection; read-only capture tests cover missing
+actors, recycled handles, failed/unterminated model reads and replacement during
+capture. These are synthetic fixtures, not a game execution.
+
+At this earlier updater-only milestone, native execution and visible acceptance
+were not run. The later user report below establishes that it did not fix the
+first-person symptom by itself. The successful combined bodygroup method is
+recorded in [the final repair](glove-bodygroup-repair-2026-12-12.md).
+For reproducing that earlier milestone, start `build/Release/GenesisLauncher.exe`, apply the selection
+and retain `Gloves: native visual updater`, `completion readback passed` and
+`Visual entity handle=... model=...` lines alongside the observed hand appearance.
+If the actor is absent or capture unavailable, retain that distinct diagnostic;
+do not infer success from the item attributes or cleared flag.
+
+### First-person failure after the visual-updater repair
+
+Historical investigation stage: the failure described here was subsequently
+addressed by the [user-confirmed native bodygroup repair](glove-bodygroup-repair-2026-12-12.md).
+Keep its failed-stage observations separate from the retained successful session.
+
+observed (2026-12-12): the user confirmed that gloves remained visually unchanged
+in the `08:40:10.749` session. Two native update returns and item readbacks passed;
+the visual capture reported unavailable. This means the visual fix is partial,
+not complete. The original session is in
+`build/glove-firstperson-analysis/session-before.log`.
+
+Further static inspection separates `C_WorldModelGloves` from
+`C_CS2HudModelArms`. The updater at `0xC608A0` uses the pawn's private state and
+the `low-res gloves` material label; it does not establish a first-person HUD
+refresh. The first-person arms handle is `m_hHudModelArms`, pawn + `0x1DD8`
+(field record `0x2234140`, native handle read `0xC973C6`). Primary RTTI/vtable
+evidence is retained in `build/glove-firstperson-analysis/vtables.json`:
+`C_CS2HudModelArms` at client RVA `0x1D0A7D8`, `C_WorldModelGloves` at `0x1C88720`.
+The earlier generic `Visual glove entity/model capture is unavailable` diagnostic
+does not identify the failing read and cannot distinguish wrong entity-table
+resolution from an unavailable model name.
+
+`scripts/capture_glove_visuals.py` is a separate read-only diagnostic tool. It
+requires 64-bit Python on Windows, binds the process handle/name/creation time
+and exact client hash/PE identity, and reads only cosmetic roots and actor/model
+state. It compares the SDK entity table with the native table referenced at
+`0xC973D1`, reports world and first-person actors separately, and records the
+exact failed actor stage. An unavailable model does not erase an independently
+confirmed actor identity. No game calls, writes or hooks are made.
+
+Run from the repository root with CS2 running and the player alive on a map,
+after the overlay's cosmetic callback is idle:
+
+```powershell
+python scripts/capture_glove_visuals.py --output build/glove-firstperson-analysis/live-snapshot.json
+```
+
+On 2026-12-12, `python scripts/capture_glove_visuals.py --self-test` passed against
+the tool's own Python process and synthetic actor graph. It covers Win64 API
+binding, module/process enumeration, a read-only process handle, identity and
+model reads, recycled handles, unavailable models and absent actors.
+`--help` also passed. The game capture returned exit 2 with zero CS2 instances;
+the user could not launch a live session. At that stage live capture was blocked
+by the required running game/map. The self-test does not establish live schema
+acceptance or resolve the first-person appearance bug. No additional unverified
+native call was added at that stage. The subsequent read-only baseline and
+exact-client bodygroup reconstruction supplied the evidence for the final repair.
 
 ## Glove evidence
 
@@ -322,8 +515,11 @@ CMake configuration. Run the installed app through
 `build/Release/GenesisLauncher.exe`.
 
 The retained build records describe their own milestones. Current maintenance
-results live in [HANDOFF.md](HANDOFF.md). New cosmetic game-side observation,
-individual HUD/animation cases and lifecycle transitions remain not run. The
+results live in [HANDOFF.md](HANDOFF.md). The earlier
 [user confirmation](skins-main-thread-2000952.md#user-run-result-on-2026-12-12)
-is scoped to Butterfly replacement. Client updates require fresh schema/binding
+is scoped to Butterfly replacement; the later [glove confirmation and preserved
+session](glove-bodygroup-repair-2026-12-12.md#user-confirmation-and-preserved-runtime-evidence)
+covers the reported glove fix and one alternate T-agent reapplication. Individual
+HUD/animation measurements and broader lifecycle transitions remain not run.
+Client updates require fresh schema/binding
 evidence and affected checks.

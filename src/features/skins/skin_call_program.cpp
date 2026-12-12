@@ -1,4 +1,5 @@
 #include "skin_call_program.h"
+#include "weapon_visual_state.h"
 #include <array>
 #include <cstring>
 #include <utility>
@@ -89,10 +90,12 @@ QueuedSkinProgram QueueSkinProgram(const std::vector<uint8_t> &operation, const 
 
 std::vector<uint8_t> BuildWeaponPaintProgram(uintptr_t weapon, uintptr_t item,
     const SDK::OffsetSet &o, const WeaponSkinConfig &config,
-    uintptr_t setAttribute, uintptr_t allow, uintptr_t regenerate,const std::array<uintptr_t,5> &names) {
+    uintptr_t setAttribute, uintptr_t allow, uintptr_t regenerate,const std::array<uintptr_t,5> &names,
+    uintptr_t system,uintptr_t setBodygroup,bool legacyModel,bool updateGeometry) {
   if (!HasSkinOffsets(o) || !config.enabled || !config.Valid() || !Address(weapon,0x300004) ||
       item != weapon + o.m_AttributeManager + o.m_Item ||
       !Address(setAttribute) || !Address(allow) || !Address(regenerate)) return {};
+  if (updateGeometry && (!Address(system,0x210) || !Address(setBodygroup))) return {};
   for (auto name : names) if (!Address(name)) return {};
   const std::array<uintptr_t,5> fields{weapon+o.m_nFallbackPaintKit,weapon+o.m_nFallbackSeed,
       weapon+o.m_flFallbackWear,weapon+o.m_nFallbackStatTrak,item+o.m_iItemIDHigh};
@@ -105,6 +108,13 @@ std::vector<uint8_t> BuildWeaponPaintProgram(uintptr_t weapon, uintptr_t item,
   const std::array<uint32_t,5> values{uint32_t(config.paintKit),uint32_t(config.seed),wear,
       uint32_t(config.statTrak),UINT32_MAX};
   Program p; p.Emit({0x48,0x83,0xEC,0x28});
+  std::vector<size_t> bodyNames;
+  const auto bodygroup=[&] {
+    // RCX is the validated world/HUD entity. Store "body" in the same code
+    // page so its lifetime includes SDL's synchronous callback completion.
+    p.Emit({0x48,0x8D,0x15});bodyNames.push_back(p.bytes.size());p.Value(int32_t(0));
+    p.Emit({0x41,0xB8});p.Value(uint32_t(legacyModel?1:0));p.Call(setBodygroup);
+  };
   for (size_t i=0;i<fields.size();++i) { p.Mov(0xB8,fields[i]);p.Emit({0xC7,0x00});p.Value(values[i]); }
   const auto attribute = [&](uintptr_t name, uint32_t bits) {
     p.Mov(0xB9,item); p.Mov(0xBA,name);
@@ -119,19 +129,46 @@ std::vector<uint8_t> BuildWeaponPaintProgram(uintptr_t weapon, uintptr_t item,
   // with MOVD, unlike the numeric float conversion used for paint kit/seed.
   attribute(names[3],uint32_t(config.statTrak));
   attribute(names[4],0);
+  if (updateGeometry) { p.Mov(0xB9,weapon);bodygroup(); }
   p.Mov(0xB9,weapon+0x610); p.Emit({0xBA,0x01,0,0,0}); p.Call(allow);
   p.Mov(0xB9,weapon); p.Emit({0x31,0xD2}); p.Call(regenerate);
+  std::vector<size_t> noHud;
+  if (updateGeometry) {
+    // Material regeneration can update body choices; retain the requested UV
+    // layout after it as well as before composite-material generation.
+    p.Mov(0xB9,weapon);bodygroup();
+    // Resolve the current HUD entity inside the game-thread callback. Full
+    // serial checks reject a recycled handle; holstered weapons can lack a HUD.
+    p.Mov(0xB8,weapon+kWeaponHudHandleOffset);p.Emit({0x8B,0x10});
+    for (const auto invalid:{UINT32_MAX,UINT32_MAX-1}) {
+      p.Emit({0x81,0xFA});p.Value(invalid);noHud.push_back(p.Jump(0x84));
+    }
+    p.Emit({0x41,0x89,0xD0,0x89,0xD1,0x81,0xE1,0xFF,0x7F,0,0,0xC1,0xE9,0x09});
+    p.Mov(0xB8,system+0x10);p.Emit({0x48,0x8B,0x04,0xC8,0x48,0x85,0xC0});noHud.push_back(p.Jump(0x84));
+    p.Emit({0x81,0xE2,0xFF,0x01,0,0,0x48,0x6B,0xD2,0x70,0x48,0x01,0xD0,
+        0x44,0x39,0x40,0x10});noHud.push_back(p.Jump(0x85));
+    p.Emit({0x48,0x8B,0x08,0x48,0x85,0xC9});noHud.push_back(p.Jump(0x84));
+    bodygroup();
+  }
+  const auto success=p.bytes.size();
   p.Emit({0x31,0xC0,0x48,0x83,0xC4,0x28,0xC3});
+  for (auto branch:noHud) p.Fix(branch,success);
+  const auto name=p.bytes.size();p.Emit({'b','o','d','y',0});
+  for (auto ref:bodyNames) p.Fix(ref,name);
   return p.bytes;
 }
 std::vector<uint8_t> BuildGloveProgram(const GloveCapture &c, const SDK::OffsetSet &o,
-    int definition, const WeaponSkinConfig &config, uintptr_t setAttribute,const std::array<uintptr_t,5> &names) {
+    int definition, const WeaponSkinConfig &config, uintptr_t setAttribute,const std::array<uintptr_t,5> &names,
+    uintptr_t updateGloves, uintptr_t setDefaultGloves, uintptr_t showsDefaultGloves) {
   if (!HasGloveSchema(o) || !IsGloveDefinition(definition) || !config.enabled || !config.Valid() ||
       config.statTrak!=-1 || config.paintKit<=0 || c.initialized>1 || (c.team!=2 && c.team!=3) ||
-      !Address(c.pawn,0x200004) || c.item!=c.pawn+o.m_EconGloves || !Address(setAttribute)) return {};
+      !Address(c.pawn,0x200004) || c.item!=c.pawn+o.m_EconGloves || !Address(setAttribute) ||
+      !Address(updateGloves) || !Address(setDefaultGloves) || !Address(showsDefaultGloves)) return {};
   for (size_t i=0;i<3;++i) if (!Address(names[i])) return {};
   Program p;p.Emit({0x48,0x83,0xEC,0x28});
   std::vector<size_t> stale;
+  p.Mov(0xB8,c.pawn+kGloveVisualStateOffset+kGloveVisualOwnerOffset);
+  p.Mov(0xBA,c.pawn);p.Emit({0x48,0x39,0x10});stale.push_back(p.Jump(0x85));
   p.Mov(0xB8,c.pawn+o.m_iTeamNum);p.Emit({0x80,0x38,c.team});stale.push_back(p.Jump(0x85));
   p.Mov(0xB8,c.pawn+o.m_iHealth);p.Emit({0x83,0x38,0});stale.push_back(p.Jump(0x8E));
   p.Emit({0x83,0x38,100});stale.push_back(p.Jump(0x8F));
@@ -150,11 +187,28 @@ std::vector<uint8_t> BuildGloveProgram(const GloveCapture &c, const SDK::OffsetS
     p.Mov(0xB9,c.item);p.Mov(0xBA,names[i]);p.Emit({0xB8});p.Value(bits);p.Emit({0x66,0x0F,0x6E,0xD0});p.Call(setAttribute);
   }
   p.Mov(0xB8,c.item+o.m_bInitialized);p.Emit({0xC6,0x00,1});
+  // Client 2000952, RVA 0x795F60: false maps the current model's named
+  // first/third-person default choice to its hide_default_gloves counterpart.
+  // Leaving defaults enabled makes the native update delete econ gloves again.
+  p.Mov(0xB9,c.pawn);p.Emit({0x31,0xD2});p.Call(setDefaultGloves);
   p.Mov(0xB8,c.pawn+o.m_bNeedToReApplyGloves);p.Emit({0xC6,0x00,1});
+  // Same RCX contract as the inspected client's pawn update at RVA 0xC63AA4.
+  // This native method owns glove-entity recreation and material setup.
+  p.Mov(0xB9,c.pawn+kGloveVisualStateOffset);p.Call(updateGloves);
+  p.Mov(0xB9,c.pawn);p.Call(showsDefaultGloves);p.Emit({0x84,0xC0});
+  std::vector<size_t> pending{p.Jump(0x85)};
+  p.Mov(0xB8,c.pawn+kGloveVisualStateOffset);
+  for (const auto handle:{UINT32_MAX,UINT32_MAX-1}) {
+    p.Emit({0x81,0x38});p.Value(handle);pending.push_back(p.Jump(0x84));
+  }
   p.Emit({0x31,0xC0});const auto done=p.Go();
   const auto invalid=p.bytes.size();p.Emit({0xB8,1,0,0,0});
+  const auto invalidDone=p.Go();
+  const auto waiting=p.bytes.size();p.Emit({0xB8});p.Value(kGloveVisualPending);
   const auto finish=p.bytes.size();p.Emit({0x48,0x83,0xC4,0x28,0xC3});
   for (auto branch:stale) p.Fix(branch,invalid);
+  for (auto branch:pending) p.Fix(branch,waiting);
+  p.Fix(invalidDone,finish);
   p.Fix(done,finish);
   return p.bytes;
 }

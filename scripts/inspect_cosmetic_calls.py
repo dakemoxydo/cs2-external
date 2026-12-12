@@ -34,7 +34,8 @@ def inspect(client, sdl, source):
             "timestamp": image.FILE_HEADER.TimeDateStamp, "image_size": image.OPTIONAL_HEADER.SizeOfImage}
     report["inputs"]["source"] = {"path": str(source.resolve()), "sha256": hashlib.sha256(source.read_bytes()).hexdigest().upper()}
     valid = (pe.FILE_HEADER.TimeDateStamp == 1796674819 and pe.OPTIONAL_HEADER.SizeOfImage == 43606016)
-    for name in ("SetModel", "UpdateSubclass", "SetAttribute", "AllowRegeneration", "Regenerate"):
+    for name in ("SetModel", "UpdateSubclass", "SetAttribute", "AllowRegeneration", "Regenerate", "UpdateGloves",
+                 "SetDefaultGloves", "ShowsDefaultGloves", "SetWeaponBodygroup"):
         match = re.search(r"k" + name + r"Pattern\{([^}]+)\}", patterns, re.S)
         if not match:
             raise ValueError(f"Missing source pattern: {name}")
@@ -46,7 +47,8 @@ def inspect(client, sdl, source):
                 continue
             for hit in re.finditer(pattern, section.get_data()[:section.Misc_VirtualSize], re.S):
                 rva = section.VirtualAddress + hit.start()
-                found.append({"rva": rva, "function_entry": entries.get(rva, 0) >= rva + len(values),
+                found.append({"rva": rva, "function_entry": entries.get(rva, 0) > rva,
+                              "first_unwind_end": entries.get(rva),
                               "bytes": pe.get_data(rva, len(values)).hex(" ")})
         report["bindings"][name] = found
         valid &= len(found) == 1 and found[0]["function_entry"]
@@ -55,7 +57,14 @@ def inspect(client, sdl, source):
     call_checks = (("native_subclass_rebuild", 0xB01699, 0x2089A0),
                    ("native_attribute_list_setter", 0x11A3200, 0x11A2E20),
                    ("material_clear_callsite", 0x829ECB, 0x14E90E0),
-                   ("material_regenerate_callsite", 0x829ED5, 0x802230))
+                   ("material_regenerate_callsite", 0x829ED5, 0x802230),
+                   ("glove_visual_update_callsite", 0xC63AAB, 0xC608A0),
+                   ("glove_default_query_callsite", 0xC6097E, 0x789210),
+                   ("glove_default_fallback_callsite", 0xC6156D, 0x795F60),
+                   ("glove_named_bodygroup_callsite", 0x7960C6, 0x9634E0),
+                   ("weapon_named_bodygroup_model", 0x963588, 0x21C320),
+                   ("weapon_named_bodygroup_lookup", 0x963598, 0x1773AF0),
+                   ("weapon_named_bodygroup_commit", 0x9635A9, 0x963320))
     for name, site, destination in call_checks:
         instruction = next(dis.disasm(pe.get_data(site, 5), base + site), None)
         correct = (instruction is not None and instruction.mnemonic == "call" and instruction.size == 5 and

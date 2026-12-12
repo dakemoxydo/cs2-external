@@ -7,6 +7,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(CS2OVERLAY_MUTATE_BINARY "Randomize the built executable (breaks reproducible builds)" OFF)
 option(CS2OVERLAY_BUILD_TESTS "Build project unit tests" ON)
+option(CS2OVERLAY_COSMETIC_DIAGNOSTICS_ONLY "Read cosmetic state and log it without dispatching cosmetic changes" OFF)
 
 # ── Dependencies ──────────────────────────────────────────────────────────────
 
@@ -76,9 +77,11 @@ set(SOURCES
     src/features/skins/skin_patch.cpp
     src/features/skins/skin_call_program.cpp
     src/features/skins/glove_state.cpp
+    src/features/skins/glove_diagnostics.cpp
     src/features/skins/skin_image.cpp
     src/features/skins/active_weapon.cpp
     src/features/skins/weapon_inventory.cpp
+    src/features/skins/weapon_visual_state.cpp
     src/features/skins/knife_inventory.cpp
     src/features/skins/knife_model.cpp
     src/features/skins/knife_model_program.cpp
@@ -99,12 +102,11 @@ set(SOURCES
     src/render/menu/menu_theme.cpp
     src/render/menu/player_preview.cpp
     src/render/menu/tab_legit.cpp
-    src/render/menu/tab_misc.cpp
     src/render/menu/tab_settings.cpp
     src/render/menu/tab_skins.cpp
     src/render/menu/cosmetic_images.cpp
     src/render/menu/tab_visuals.cpp
-    src/render/menu/tab_world.cpp
+    src/render/menu/visual_aids.cpp
     src/render/menu/ui_components.cpp
     src/render/model_preview.cpp
     src/render/overlay/overlay.cpp
@@ -143,6 +145,7 @@ set_target_properties(cs2overlay GenesisLauncher PROPERTIES
 target_compile_definitions(cs2overlay PRIVATE
     NOMINMAX
     WIN32_LEAN_AND_MEAN
+    CS2OVERLAY_COSMETIC_DIAGNOSTICS_ONLY=$<BOOL:${CS2OVERLAY_COSMETIC_DIAGNOSTICS_ONLY}>
 )
 
 if(MSVC)
@@ -196,9 +199,16 @@ add_custom_command(TARGET GenesisLauncher POST_BUILD
 )
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/assets/launcher/bluebackground.jpg"
     DESTINATION assets/launcher)
-install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/CyGroteskGrand-Dark.otf"
-    DESTINATION fonts OPTIONAL
-)
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/" DESTINATION fonts)
+
+function(genesis_stage_fonts target)
+  add_custom_command(TARGET ${target} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/assets/fonts"
+        "$<TARGET_FILE_DIR:${target}>/fonts"
+    VERBATIM)
+endfunction()
+genesis_stage_fonts(cs2overlay)
+genesis_stage_fonts(GenesisLauncher)
 
 include(CTest)
 if(BUILD_TESTING AND CS2OVERLAY_BUILD_TESTS AND EXISTS "${CMAKE_SOURCE_DIR}/tests/CMakeLists.txt")

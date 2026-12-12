@@ -91,6 +91,17 @@ relative-call destinations, attribute strings and SDL export results.
 | SetAttributeValueByName | `0x11A31F0` | `void(item*, const char*, float)`; third argument in XMM2; adds item-relative `0x208` then calls native list setter `0x11A2E20` |
 | Material clear/invalidate | `0x14E90E0` | `void(weapon+0x610, bool)`; native call at `0x829ECB`, bool `true` |
 | Per-weapon regeneration | `0x802230` | `void(weapon*, bool)`; native call at `0x829ED5`, bool `false`; implementation reads DL |
+| Glove visual-state update | `0xC608A0` | Win64 `void(state*)`, state at pawn + `0x15F8`; native caller `0xC63AA4`/`0xC63AAB`; constructor/owner and material path are recorded in [the glove repair evidence](skin-methods.md#gloves) |
+| Default-glove bodygroup switch | `0x795F60` | Win64 `void(pawn*, bool showDefault)`; false selects the current model's named hide-default choice before glove update |
+| Default-glove query | `0x789210` | Win64 `bool(pawn*)`; checks default first/third-person choices; used after update to distinguish resource-pending state |
+
+The later glove visual-update binding is additionally recorded in
+`build/glove-visual-analysis/cosmetic-call-inspection.json` and `glove-fields.json`.
+The updater-only stage did not establish the first-person fix. The later
+[bodygroup repair](glove-bodygroup-repair-2026-12-12.md) adds the two bindings
+above, exact-client reconstruction and bounded resource/model handling. The
+user confirmed successful glove replacement on 2026-12-12; retained callbacks,
+readback and model observations are recorded separately from that visual report.
 
 observed: the engine's fallback-to-attribute converter at `0x11417BD` reads
 paint/seed/wear/StatTrak at `0x18A8/0x18AC/0x18B0/0x18B4` and calls the same

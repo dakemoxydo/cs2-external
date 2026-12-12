@@ -4,8 +4,10 @@
 #include "skin_call_program.h"
 #include "skin_image.h"
 #include "weapon_inventory.h"
+#include "weapon_visual_state.h"
 #include "cosmetic_catalog.h"
 #include "agent_model_program.h"
+#include "glove_diagnostics.h"
 #include "core/process/process.h"
 #include "core/process/module.h"
 #include "utils/logger.h"
@@ -20,11 +22,12 @@
 namespace Features {
 namespace {
 using Clock = std::chrono::steady_clock;
+constexpr bool kCosmeticDiagnosticsOnly=bool(CS2OVERLAY_COSMETIC_DIAGNOSTICS_ONLY);
 std::mutex g_statusMutex;
-std::string g_status = "Choose an item and apply it to your loadout.";
-void PublishStatus(std::string text) {
+CosmeticUpdateStatus g_status{"Choose an item and apply it to your loadout."};
+void PublishStatus(std::string text, bool retryAvailable = false) {
   std::lock_guard lock(g_statusMutex);
-  g_status = std::move(text);
+  g_status = {std::move(text), retryAvailable};
 }
 // Source provenance and compatibility limits are recorded in docs/skin-methods.md.
 constexpr std::array kSetModelPattern{0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8B,0xD9,
@@ -45,6 +48,22 @@ constexpr std::array kAllowRegenerationPattern{0x48,0x89,0x5C,0x24,0x10,0x48,0x8
     0x44,0x0F,0xB6,0xF2,0x48,0x8B,0xF9,0xE8,-1,-1,-1,-1};
 constexpr std::array kRegeneratePattern{0x40,0x55,0x56,0x41,0x57,0x48,0x8D,0x6C,0x24,0xB9,
     0x48,0x81,0xEC,0xD0,0,0,0,0x48,0x8B,0x05,-1,-1,-1,-1,0x44,0x0F,0xB6,0xFA,0x48,0x8B,0xF1};
+// Native glove visual-state update; caller and owner layout are recorded in
+// docs/skin-methods.md. The first unwind range contains this entire signature.
+constexpr std::array kUpdateGlovesPattern{0x40,0x55,0x41,0x56,0x41,0x57,0x48,0x8D,0xAC,0x24,
+    0,0xFD,0xFF,0xFF,0x48,0x81,0xEC,0,0x04,0,0,0x4C,0x8B,0xB1,0xB0,0,0,0,
+    0x4C,0x8B,0xF9,0x4D,0x85,0xF6,0x0F,0x84,-1,-1,-1,-1};
+// This function has chained unwind ranges; its signature crosses the first
+// range. Bodygroup/name provenance: scripts/inspect_glove_bodygroups.py.
+constexpr std::array kSetDefaultGlovesPattern{0x48,0x85,0xC9,0x0F,0x84,0x71,0x01,0,0,
+    0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x7C,0x24,0x10,0x55,0x48,0x8B,0xEC,
+    0x48,0x83,0xEC,0x30,0x0F,0xB6,0xDA,0x48,0x8B,0xF9};
+constexpr std::array kShowsDefaultGlovesPattern{0x40,0x53,0x48,0x83,0xEC,0x40,0x48,0x8B,0xD9,
+    0x48,0x85,0xC9,0x0F,0x84,0xA3,0,0,0,0x8B,0x15,-1,-1,-1,-1,0xE8,-1,-1,-1,-1,0x83,0xF8,0xFF};
+// Current-client CBaseModelEntity::SetBodygroup(entity, name, choice).
+constexpr std::array kSetWeaponBodygroupPattern{0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,
+    0x57,0x48,0x83,0xEC,0x20,0x41,0x8B,0xF8,0x48,0x8B,0xF2,0x48,0x8B,0xD9,0xE8,-1,-1,-1,-1,
+    0x48,0x85,0xC0,0x74,0x1C,0x48,0x8B,0xD6,0x48,0x8B,0xC8};
 constexpr std::array kAttributeNameRvas{0x1D124F0,0x1CF5BF0,0x1C08280,0x1CF5038,0x1CF5C08};
 constexpr std::array kAttributeNameText{"set item texture prefab","set item texture seed","set item texture wear",
     "kill eater","kill eater score type"};
@@ -64,6 +83,8 @@ struct ButterflyModel::Impl final : SkinMemory {
   DWORD imageStamp = 0, imageSize = 0;
   Detail::SkinImage sdl{};
   uintptr_t runOnMain = 0, isMain = 0, setAttribute = 0, allowRegeneration = 0, regenerate = 0;
+  uintptr_t updateGloves = 0, setDefaultGloves = 0, showsDefaultGloves = 0;
+  uintptr_t setWeaponBodygroup=0;
   std::array<uintptr_t,5> attributeNames{};
   enum class Kind { Knife, Paint, Agent, Gloves } kind = Kind::Knife;
   WeaponInventory pendingInventory;
@@ -80,15 +101,23 @@ struct ButterflyModel::Impl final : SkinMemory {
   uintptr_t glovePawn = 0;
   WeaponSkinConfig pendingGloveConfig{}, lastGloveConfig{};
   unsigned gloveAttempts = 0;
+  bool gloveRefreshPending = false;
+  uint8_t gloveTeam = 0;
+  std::string gloveAgentModel;
+  std::string glovePhase;
   Clock::time_point gloveNext{};
+  uint64_t gloveOperation = 0;
+  unsigned diagnosticSamples = 0;
+  Clock::time_point diagnosticNext{};
+  std::string diagnosticSummary;
   SDK::OffsetSet pendingOffsets{};
-  struct PaintAttempt { OwnedWeapon weapon; WeaponSkinConfig config; unsigned attempts = 0; };
+  struct PaintAttempt { OwnedWeapon weapon; WeaponSkinConfig config; unsigned attempts = 0; uint32_t hudHandle=UINT32_MAX; };
   std::vector<PaintAttempt> paintAttempts;
   Clock::time_point paintNext{};
   KnifeCandidate pending{}, last{};
   Clock::time_point next{}, started{};
   bool paused = false;
-  bool retryPending = false;
+  CosmeticRefresh retryPending = CosmeticRefresh::None;
   unsigned applications = 0;
 
   static bool Range(uintptr_t address,size_t size) {
@@ -107,6 +136,8 @@ struct ButterflyModel::Impl final : SkinMemory {
     return true;
   }
   bool Write(uintptr_t address, const void *data, size_t size) override {
+    if constexpr(kCosmeticDiagnosticsOnly) { lastError=ERROR_ACCESS_DENIED;return false; }
+    else {
     if (!data || !Range(address,size)) { lastError = ERROR_INVALID_ADDRESS; return false; }
     SIZE_T count = 0;
     if (!WriteProcessMemory(process,reinterpret_cast<void *>(address),data,size,&count)) {
@@ -114,11 +145,14 @@ struct ButterflyModel::Impl final : SkinMemory {
     }
     if (count != size) { lastError = ERROR_PARTIAL_COPY; return false; }
     return true;
+    }
   }
   template <typename T> bool ReadValue(uintptr_t address, T &value) { return Read(address,&value,sizeof(value)); }
   void Fail(const std::string &message) {
     paused = true;
-    PublishStatus(message + " Paused; use Retry.");
+    RecordGloveDiagnostic("controller_error",{{"operation",gloveOperation},{"message",message},{"win32",lastError},
+        {"pending_callback",bool(thread)},{"kind",int(kind)},{"diagnostics_only",kCosmeticDiagnosticsOnly}});
+    PublishStatus(message + " Paused; use Retry.", true);
     Utils::Logger::Error("Butterfly: %s (Win32 %lu)",message.c_str(),lastError);
   }
   bool Executable(uintptr_t address,uintptr_t module = 0) const {
@@ -153,8 +187,8 @@ struct ButterflyModel::Impl final : SkinMemory {
     if (!Read(ntAddress + sizeof(nt),sections.data(),sections.size() * sizeof(sections[0]))) {
       Fail("Cannot read client sections."); return false;
     }
-    std::array<uintptr_t,5> match{};
-    std::array<unsigned,5> matches{};
+    std::array<uintptr_t,9> match{};
+    std::array<unsigned,9> matches{};
     for (const auto &section : sections) {
       if (!(section.Characteristics & IMAGE_SCN_MEM_EXECUTE)) continue;
       const auto size = section.Misc.VirtualSize, rva = section.VirtualAddress;
@@ -174,7 +208,9 @@ struct ButterflyModel::Impl final : SkinMemory {
         }
       };
       scan(kSetModelPattern,0); scan(kUpdateSubclassPattern,1); scan(kSetAttributePattern,2);
-      scan(kAllowRegenerationPattern,3); scan(kRegeneratePattern,4);
+      scan(kAllowRegenerationPattern,3); scan(kRegeneratePattern,4); scan(kUpdateGlovesPattern,5);
+      scan(kSetDefaultGlovesPattern,6); scan(kShowsDefaultGlovesPattern,7);
+      scan(kSetWeaponBodygroupPattern,8);
       if (std::ranges::any_of(matches,[](auto count) { return count>1; })) break;
     }
     if (matches[0] != 1) { Fail("SetModel signature is missing or ambiguous in this build."); return false; }
@@ -182,6 +218,9 @@ struct ButterflyModel::Impl final : SkinMemory {
     if (matches[2]!=1 || matches[3]!=1 || matches[4]!=1) {
       Fail("Native attribute/material bindings are missing or ambiguous."); return false;
     }
+    if (matches[5]!=1) { Fail("Native glove visual-update binding is missing or ambiguous.");return false; }
+    if (matches[6]!=1 || matches[7]!=1) { Fail("Native default-glove bodygroup bindings are missing or ambiguous.");return false; }
+    if (matches[8]!=1) { Fail("Weapon bodygroup binding is missing or ambiguous.");return false; }
     const auto directory = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
     struct Function { uint32_t begin, end, unwind; };
     if (!directory.VirtualAddress || directory.VirtualAddress >= imageSize || directory.Size > imageSize - directory.VirtualAddress ||
@@ -191,11 +230,14 @@ struct ButterflyModel::Impl final : SkinMemory {
     std::vector<Function> functions(directory.Size / sizeof(Function));
     if (!Read(client + directory.VirtualAddress,functions.data(),directory.Size)) { Fail("Cannot read client unwind metadata."); return false; }
     const std::array lengths{kSetModelPattern.size(),kUpdateSubclassPattern.size(),kSetAttributePattern.size(),
-        kAllowRegenerationPattern.size(),kRegeneratePattern.size()};
+        kAllowRegenerationPattern.size(),kRegeneratePattern.size(),kUpdateGlovesPattern.size(),
+        kSetDefaultGlovesPattern.size(),kShowsDefaultGlovesPattern.size(),kSetWeaponBodygroupPattern.size()};
     for (size_t binding = 0; binding < match.size(); ++binding) {
       const auto rva = match[binding] - client;
       const bool entry = std::ranges::any_of(functions,[&](const auto &f) {
-        return f.begin == rva && f.end >= rva + lengths[binding] && f.end <= imageSize;
+        // A logical function can have several chained unwind ranges. Require
+        // its entry, while the section scan bounds the complete signature.
+        return f.begin == rva && f.end > rva && f.end <= imageSize && lengths[binding]<=imageSize-rva;
       });
       if (!entry || !Executable(match[binding])) {
         Fail("Model/subclass binding does not match an executable function entry."); return false;
@@ -203,6 +245,9 @@ struct ButterflyModel::Impl final : SkinMemory {
     }
     setModel = match[0]; updateSubclass = match[1];
     setAttribute=match[2];allowRegeneration=match[3];regenerate=match[4];
+    updateGloves=match[5];
+    setDefaultGloves=match[6];showsDefaultGloves=match[7];
+    setWeaponBodygroup=match[8];
     for (size_t n=0;n<attributeNames.size();++n) attributeNames[n]=client+kAttributeNameRvas[n];
     if (!AttributeNamesCurrent()) { Fail("Native attribute names do not match the client profile.");return false; }
     const auto sdlBase=Core::Module::GetBaseAddress(L"SDL3.dll");
@@ -219,6 +264,11 @@ struct ButterflyModel::Impl final : SkinMemory {
         static_cast<unsigned long long>(setAttribute-client),static_cast<unsigned long long>(allowRegeneration-client),
         static_cast<unsigned long long>(regenerate-client),sdl.stamp,sdl.size,
         static_cast<unsigned long long>(runOnMain-sdl.base),static_cast<unsigned long long>(isMain-sdl.base));
+    Utils::Logger::Info("Gloves: native visual updater RVA=0x%llX state_offset=0x%llX owner_offset=0x%llX",
+        static_cast<unsigned long long>(updateGloves-client),static_cast<unsigned long long>(kGloveVisualStateOffset),
+        static_cast<unsigned long long>(kGloveVisualOwnerOffset));
+    Utils::Logger::Info("Gloves: default-glove toggle RVA=0x%llX query RVA=0x%llX",
+        static_cast<unsigned long long>(setDefaultGloves-client),static_cast<unsigned long long>(showsDefaultGloves-client));
     return true;
   }
   static bool Profile(const SDK::OffsetSet &o) {
@@ -257,9 +307,16 @@ struct ButterflyModel::Impl final : SkinMemory {
     };
     return AttributeNamesCurrent() && intact(setModel,kSetModelPattern) && intact(updateSubclass,kUpdateSubclassPattern) &&
         intact(setAttribute,kSetAttributePattern) && intact(allowRegeneration,kAllowRegenerationPattern) &&
-        intact(regenerate,kRegeneratePattern) && Executable(runOnMain,sdl.base) && Executable(isMain,sdl.base);
+        intact(regenerate,kRegeneratePattern) && intact(updateGloves,kUpdateGlovesPattern) &&
+        intact(setDefaultGloves,kSetDefaultGlovesPattern) && intact(showsDefaultGloves,kShowsDefaultGlovesPattern) &&
+        intact(setWeaponBodygroup,kSetWeaponBodygroupPattern) &&
+        Executable(runOnMain,sdl.base) && Executable(isMain,sdl.base);
   }
   bool Dispatch(const std::vector<uint8_t> &operation,const Detail::SkinCallGuards &guards,Kind action) {
+    if constexpr(kCosmeticDiagnosticsOnly) {
+      RecordGloveDiagnostic("dispatch_blocked",{{"reason","read_only_diagnostic_build"},{"kind",int(action)}});
+      return false;
+    }
     if (thread || !BindingsCurrent()) { Fail("Cosmetic call bindings changed before dispatch.");return false; }
     // Code and result have separate pages: code becomes RX, result stays RW.
     allocation=VirtualAllocEx(process,nullptr,8192,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
@@ -331,8 +388,12 @@ struct ButterflyModel::Impl final : SkinMemory {
       if (!paused) Fail("Scheduler stopped without confirmed SDL completion. Callback memory is retained.");
       return;
     }
+    RecordGloveDiagnostic("callback_return",{{"operation",gloveOperation},{"kind",int(kind)},
+        {"thread_exit_read",readExit},{"thread_exit",code},{"operation_result",result.operation},
+        {"returned_marker",result.returned},{"elapsed_ms",std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-started).count()}});
     ReleaseCall();
-    if (!readExit || code != result.operation || code != 0) {
+    const bool glovePending=kind==Kind::Gloves && code==Detail::kGloveVisualPending;
+    if (!readExit || code != result.operation || (code != 0 && !glovePending)) {
       // UpdateSubclass may already have rebuilt engine state. Restoring only
       // the old item definition would leave it inconsistent with that state.
       Fail("Cosmetic main-thread call failed (exit " + std::to_string(code) + "). Item state was not reset.");
@@ -340,12 +401,35 @@ struct ButterflyModel::Impl final : SkinMemory {
     }
     if (kind==Kind::Gloves) {
       uintptr_t pawn=0;
-      if (!ReadValue(pawnAddress,pawn) || pawn!=pendingGloves.pawn ||
-          InspectGloveState(*this,pendingGloves,pendingOffsets,pendingGloveDefinition,pendingGloveConfig)!=EconMatch::Match) {
-        Fail("Glove call returned but item identity or attributes failed readback.");return;
+      if (!ReadValue(pawnAddress,pawn) || pawn!=pendingGloves.pawn) {
+        Fail("Glove call returned but the local pawn changed or could not be read.");return;
       }
+      std::string diagnostic;
+      if (InspectGloveState(*this,pendingGloves,pendingOffsets,pendingGloveDefinition,pendingGloveConfig,&diagnostic)!=EconMatch::Match) {
+        Fail("Glove call returned but readback failed: "+diagnostic);return;
+      }
+      gloveRefreshPending=glovePending;
+      if (glovePending) {
+        RecordGloveDiagnostic("visual_resources_pending",{{"operation",gloveOperation},{"attempt",gloveAttempts},
+            {"retry_limit",3},{"item_readback","passed"}});
+        if (paused) {
+          PublishStatus("Glove call completed after the pause; resources are pending. Automatic work remains paused; use Retry.",true);
+          return;
+        }
+        if (gloveAttempts>=3) { Fail("Glove resources/bodygroup did not become ready after three attempts. Check the glove diagnostics.");return; }
+        gloveNext=Clock::now()+std::chrono::seconds(1);
+        GlovePhase("Item attributes confirmed; waiting for native glove resources before a bounded retry.");
+        PublishStatus("Glove resources are loading; a bounded retry is pending.");return;
+      }
+      Utils::Logger::Info("Gloves: completion readback passed; definition=%d paint=%d seed=%d wear=%.9g. Native visual updater returned; visible rendering is not verified.",
+          pendingGloveDefinition,pendingGloveConfig.paintKit,pendingGloveConfig.seed,double(pendingGloveConfig.wear));
+      RecordGloveDiagnostic("item_readback_passed",{{"operation",gloveOperation},{"definition",pendingGloveDefinition},
+          {"paint",pendingGloveConfig.paintKit},{"seed",pendingGloveConfig.seed},{"wear",pendingGloveConfig.wear},
+          {"world_glove_updater_returned",true},{"default_gloves_visible_at_callback_return",false},
+          {"first_person_refresh_verified",false},{"visual_acceptance","awaiting_user"}});
+      gloveNext=Clock::now()+std::chrono::seconds(1);
       PublishStatus(paused?"Glove update completed after the pause. Automatic work remains paused; use Retry.":
-          "Glove definition and paint attributes confirmed; the game's glove refresh was requested. Check your hands.");
+          "Glove attributes confirmed and native visual updater returned. Check your hands.", paused);
       return;
     }
     if (kind==Kind::Paint) {
@@ -356,7 +440,7 @@ struct ButterflyModel::Impl final : SkinMemory {
         Fail("Native paint update returned but attributes/identity failed readback.");return;
       }
       PublishStatus(paused?"Native paint update completed after the pause. Automatic work remains paused; use Retry.":
-          "Native attributes and fallback values verified; material refresh returned on the main thread.");
+          "Native attributes and fallback values verified; material refresh returned on the main thread.", paused);
       return;
     }
     if (kind==Kind::Agent) {
@@ -364,7 +448,9 @@ struct ButterflyModel::Impl final : SkinMemory {
       if (!ReadValue(pawnAddress,livePawn) || livePawn!=pendingAgentPawn || !AgentMatches(livePawn,pendingOffsets,pendingAgentModel)) {
         Fail("Agent call returned but the selected model was not confirmed."); return;
       }
-      PublishStatus("Agent model update returned and model name was confirmed. Check your player model and sleeves.");
+      PublishStatus("Agent model update returned and model name was confirmed. Check your player model and sleeves.", paused);
+      // Changing the pawn model resets the bodygroup used by econ gloves.
+      glovePawn=0;gloveAttempts=0;gloveRefreshPending=false;gloveNext={};
       return;
     }
     uint32_t storedHandle = 0, storedSubclass = 0; uintptr_t storedWeapon = 0; uint16_t storedDefinition = 0;
@@ -377,13 +463,13 @@ struct ButterflyModel::Impl final : SkinMemory {
     last = pending;
     lastKnifeDefinition = pendingKnifeDefinition;
     PublishStatus(paused?"Knife update completed after the pause. Automatic work remains paused; use Retry.":
-        "Native subclass/HUD notification and model update returned on the main thread. Check deploy and inspect.");
+        "Native subclass/HUD notification and model update returned on the main thread. Check deploy and inspect.", paused);
   }
   void Close() {
     if (thread) return; // A running call still owns the code allocation.
     if (process) CloseHandle(process);
     process = nullptr; pid = 0; client = setModel = updateSubclass = 0;
-    sdl={};runOnMain=isMain=setAttribute=allowRegeneration=regenerate=0;
+    sdl={};runOnMain=isMain=setAttribute=allowRegeneration=regenerate=updateGloves=setDefaultGloves=showsDefaultGloves=setWeaponBodygroup=0;
     attributeNames={};
   }
   ~Impl() {
@@ -396,9 +482,35 @@ struct ButterflyModel::Impl final : SkinMemory {
     }
     Close();
   }
-  void Tick(const Core::GameSnapshot &game, const SDK::OffsetSet &o, bool enabled, bool retry,bool paintEnabled,
+  void Tick(const Core::GameSnapshot &game, const SDK::OffsetSet &o, bool enabled, CosmeticRefresh retry,bool paintEnabled,
       uint16_t desiredKnife, bool agentsEnabled, bool glovesEnabled) {
-    retryPending=retryPending||retry;
+    if constexpr(kCosmeticDiagnosticsOnly) {
+      if (retry!=CosmeticRefresh::None) { paused=false;Close();ArmGloveDiagnostics("apply_or_retry_read_only"); }
+      if (paused) return;
+      if (Clock::now()<next) return;
+      next=Clock::now()+std::chrono::milliseconds(250);
+      const DWORD currentPid=Core::Process::GetProcessId();
+      if (!currentPid || !game.clientBase) { Close();PublishStatus("Read-only cosmetic diagnostics: waiting for CS2.");return; }
+      if (process && (currentPid!=pid || client!=game.clientBase || WaitForSingleObject(process,0)!=WAIT_TIMEOUT)) Close();
+      if (!process) {
+        process=OpenProcess(PROCESS_VM_READ|PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,currentPid);
+        if (!process) {lastError=GetLastError();Fail("Cannot open CS2 for read-only diagnostics.");return;}
+        pid=::GetProcessId(process);client=game.clientBase;
+        IMAGE_NT_HEADERS64 nt{};uintptr_t address=0;
+        if (pid!=currentPid || !Header(nt,address) || nt.FileHeader.TimeDateStamp!=1796674819 ||
+            nt.OptionalHeader.SizeOfImage!=43606016 || !Profile(o)) {
+          Fail("Read-only diagnostics require the inspected client identity/schema.");Close();return;
+        }
+        imageStamp=nt.FileHeader.TimeDateStamp;imageSize=nt.OptionalHeader.SizeOfImage;
+        pawnAddress=client+o.dwLocalPlayerPawn;paused=false;
+        ArmGloveDiagnostics("read_only_attachment");
+        RecordGloveDiagnostic("binding",{{"pid",pid},{"client_timestamp",imageStamp},{"client_image_size",imageSize},
+            {"access","query_read_synchronize"},{"cosmetic_writes_allowed",false}});
+      }
+      PublishStatus("Read-only cosmetic diagnostics: cosmetic changes are paused. Apply starts a log window.",true);
+      return;
+    }
+    retryPending=retryPending|retry;
     Poll();
     if (thread) return;
     if (!enabled && !paintEnabled && !agentsEnabled && !glovesEnabled) {
@@ -406,9 +518,18 @@ struct ButterflyModel::Impl final : SkinMemory {
       PublishStatus("Cosmetic updates are disabled. Existing changes last until the game recreates the item.");
       return;
     }
-    if (retryPending) {
-      retryPending=false;paused=false;applications=0;last={};paintAttempts.clear();agentAttempts=0;agentPawn=0;Close();next={};paintNext={};agentNext={};
-      glovePawn=0;gloveAttempts=0;gloveNext={};
+    if (retryPending!=CosmeticRefresh::None) {
+      ArmGloveDiagnostics("apply_or_retry");
+      const auto refresh=retryPending;retryPending=CosmeticRefresh::None;paused=false;
+      if (HasRefresh(refresh,CosmeticRefresh::Knife)) { applications=0;last={}; }
+      if (HasRefresh(refresh,CosmeticRefresh::Paint)) { paintAttempts.clear();paintNext={}; }
+      if (HasRefresh(refresh,CosmeticRefresh::Agent)) { agentAttempts=0;agentPawn=0;agentNext={}; }
+      if (HasRefresh(refresh,CosmeticRefresh::Gloves)) {
+        glovePawn=0;gloveAttempts=0;gloveRefreshPending=false;gloveNext={};glovePhase.clear();
+      }
+      if (refresh==CosmeticRefresh::All) Close();
+      next={};
+      PublishStatus("Retrying cosmetic update.");
     }
     if (paused || Clock::now() < next) return;
     next = Clock::now() + std::chrono::milliseconds(250);
@@ -468,6 +589,7 @@ struct ButterflyModel::Impl final : SkinMemory {
     if (Dispatch(Detail::BuildButterflyModelProgram(candidate,setModel,updateSubclass,desiredKnife),guards,Kind::Knife)) ++applications;
   }
   void TickPaint(const SDK::OffsetSet &o,const SkinsConfig &config) {
+    if constexpr(kCosmeticDiagnosticsOnly) return;
     if (!config.enabled || paused || thread || !process || Clock::now()<paintNext) return;
     paintNext=Clock::now()+std::chrono::milliseconds(250);
     if (!Profile(o) || !HasWeaponInventorySchema(o)) { Fail("Native paint schema/profile is unavailable.");return; }
@@ -495,6 +617,19 @@ struct ButterflyModel::Impl final : SkinMemory {
       const auto &selection=config.weapons[static_cast<size_t>(index-kSkinDefinitionIds.begin())];
       if (!selection.enabled) continue;
       if (!selection.Valid()) { Fail("Invalid paint, wear, seed or StatTrak configuration.");return; }
+      const bool updateGeometry=!IsKnifeDefinition(definition);
+      if (updateGeometry && (o.m_pGameSceneNode!=0x330 || o.m_modelState!=0x140)) {
+        Fail("Weapon visual schema does not match the inspected client profile.");return;
+      }
+      const auto legacy=GetCosmeticCatalog().LegacyModel(definition,selection.paintKit);
+      if (updateGeometry && !legacy) { Fail("Selected finish has no verified model metadata in the catalog.");return; }
+      WeaponVisualState visual;
+      if (updateGeometry && CaptureWeaponVisual(*this,w.weapon,system,o,visual)!=WeaponVisualResult::Captured) {
+        PublishStatus("Waiting for a stable weapon and first-person model capture.");continue;
+      }
+      if (updateGeometry && (!(visual.weaponMask&3) || (visual.hasHud && !(visual.hudMask&3)))) {
+        PublishStatus("Waiting for the weapon model resources.");continue;
+      }
       auto attempt=std::find_if(paintAttempts.begin(),paintAttempts.end(),[&](const auto &a) {
         return a.weapon.weapon==w.weapon && a.weapon.handle==w.handle;
       });
@@ -504,16 +639,22 @@ struct ButterflyModel::Impl final : SkinMemory {
       const auto &old=attempt->config;
       if (old.paintKit!=selection.paintKit || old.wear!=selection.wear || old.seed!=selection.seed ||
           old.statTrak!=selection.statTrak) { attempt->config=selection;attempt->attempts=0; }
-      if (PaintMatches(inventory,w,o,selection)) continue;
+      if (updateGeometry && attempt->hudHandle!=visual.hudHandle) { attempt->hudHandle=visual.hudHandle;attempt->attempts=0; }
+      if (PaintMatches(inventory,w,o,selection) && (!updateGeometry || WeaponVisualMatches(visual,*legacy))) continue;
       if (attempt->attempts>=3) { Fail("The game keeps replacing paint state; automatic reapplication stopped.");return; }
       pendingInventory=inventory;pendingWeapon=w;pendingConfig=selection;pendingOffsets=o;pendingDefinition=definition;
       const auto guards=Guards(pawn,inventory.services,inventory.array,w.slot,w.identity,w.weapon,w.handle,definition,system,o);
-      const auto program=Detail::BuildWeaponPaintProgram(w.weapon,item,o,selection,setAttribute,allowRegeneration,regenerate,attributeNames);
+      const auto program=Detail::BuildWeaponPaintProgram(w.weapon,item,o,selection,setAttribute,allowRegeneration,regenerate,
+          attributeNames,system,setWeaponBodygroup,legacy.value_or(false),updateGeometry);
+      Utils::Logger::Info("Paint: definition=%u paint=%d legacy=%d geometry=%d world_mask=0x%llX hud_mask=0x%llX attempt=%u",
+          unsigned(definition),selection.paintKit,int(legacy.value_or(false)),int(updateGeometry),
+          static_cast<unsigned long long>(visual.weaponMask),static_cast<unsigned long long>(visual.hudMask),attempt->attempts+1);
       if (Dispatch(program,guards,Kind::Paint)) ++attempt->attempts;
       return;
     }
   }
-  bool AgentMatches(uintptr_t pawn, const SDK::OffsetSet &o, const std::string &model) {
+  bool ReadPawnModel(uintptr_t pawn, const SDK::OffsetSet &o, std::string &model) {
+    model.clear();
     if (o.m_pGameSceneNode<=0 || o.m_pGameSceneNode>0x100000 || o.m_modelState<=0 ||
         o.m_modelState>0x100000 || o.m_ModelName<=0 || o.m_ModelName>0x100000) return false;
     uintptr_t scene=0,name=0;
@@ -523,12 +664,22 @@ struct ButterflyModel::Impl final : SkinMemory {
     for (size_t i=0;i<260;++i) {
       char ch=0;
       if (!ReadValue(name+i,ch)) return false;
-      if (!ch) return actual==model || actual==model+"_c";
+      if (!ch) {
+        uintptr_t liveScene=0,liveName=0;
+        if (actual.empty() || !ReadValue(pawn+o.m_pGameSceneNode,liveScene) || liveScene!=scene ||
+            !ReadValue(scene+o.m_modelState+o.m_ModelName,liveName) || liveName!=name) return false;
+        model=std::move(actual);return true;
+      }
       actual+=ch;
     }
     return false;
   }
+  bool AgentMatches(uintptr_t pawn, const SDK::OffsetSet &o, const std::string &model) {
+    std::string actual;
+    return ReadPawnModel(pawn,o,actual) && (actual==model || actual==model+"_c");
+  }
   void TickAgent(const SDK::OffsetSet &o,const SkinsConfig &config) {
+    if constexpr(kCosmeticDiagnosticsOnly) return;
     if (!config.agentsEnabled || paused || thread || !process || Clock::now()<agentNext) return;
     agentNext=Clock::now()+std::chrono::milliseconds(250);
     if (o.m_iTeamNum<=0 || o.m_iTeamNum>0x100000 || o.m_iHealth<=0 || o.m_iHealth>0x100000 ||
@@ -557,9 +708,70 @@ struct ButterflyModel::Impl final : SkinMemory {
     const auto operation=Detail::BuildAgentModelProgram(pawn,setModel,agent->model,pawn+o.m_iTeamNum,team,pawn+o.m_iHealth);
     if (Dispatch(operation,guards,Kind::Agent)) ++agentAttempts;
   }
+  void GlovePhase(const std::string &message) {
+    if (glovePhase==message) return;
+    glovePhase=message;
+    Utils::Logger::Info("Gloves: %s",message.c_str());
+    RecordGloveDiagnostic("phase",{{"operation",gloveOperation},{"message",message},{"attempts",gloveAttempts},
+        {"paused",paused},{"pending_callback",bool(thread)}});
+  }
+  void ArmGloveDiagnostics(std::string_view reason) {
+    ++gloveOperation;diagnosticSamples=30;diagnosticNext={};diagnosticSummary.clear();
+    RecordGloveDiagnostic("sampling_window",{{"operation",gloveOperation},{"reason",reason},{"samples",30},{"interval_ms",1000}});
+  }
+  void SampleGloveDiagnostics(const SDK::OffsetSet &o,const SkinsConfig &config,bool force=false) {
+    if (!process || thread || paused || (!force && (!diagnosticSamples || Clock::now()<diagnosticNext))) return;
+    const auto savedError=lastError;
+    GloveDiagnosticContext context;context.client=client;context.pid=pid;context.imageStamp=imageStamp;
+    context.imageSize=imageSize;context.operation=gloveOperation;context.offsets=o;
+    FILETIME creation{},exit{},kernel{},user{};
+    const bool capturedTimes=GetProcessTimes(process,&creation,&exit,&kernel,&user)!=0;
+    if (capturedTimes)
+      context.creationTime=(uint64_t(creation.dwHighDateTime)<<32)|creation.dwLowDateTime;
+    context.readError=[this]{return uint32_t(lastError);};
+    try {
+      const auto captureStarted=Clock::now();
+      auto snapshot=CaptureGloveDiagnostic(*this,context);
+      snapshot["capture_microseconds"]=std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-captureStarted).count();
+      if (capturedTimes) snapshot["target_cpu_100ns"]={
+          {"kernel",(uint64_t(kernel.dwHighDateTime)<<32)|kernel.dwLowDateTime},
+          {"user",(uint64_t(user.dwHighDateTime)<<32)|user.dwLowDateTime}};
+      snapshot["selection"]={{"enabled",config.gloves.enabled},{"definition",config.gloveDefinition},
+          {"paint",config.gloves.paintKit},{"seed",config.gloves.seed},{"wear",config.gloves.wear}};
+      snapshot["other_modes"]={{"knife",config.butterflyEnabled},{"paint",config.enabled},{"agents",config.agentsEnabled}};
+      snapshot["diagnostics_only"]=kCosmeticDiagnosticsOnly;
+      const auto summary=GloveDiagnosticSummary(snapshot);
+      if (summary!=diagnosticSummary || force) {
+        Utils::Logger::Info("GlovesDebug: operation=%llu %s",static_cast<unsigned long long>(gloveOperation),summary.c_str());
+        diagnosticSummary=summary;
+      }
+      RecordGloveDiagnostic("snapshot",std::move(snapshot));
+    } catch (const std::exception &error) {
+      Utils::Logger::Error("GlovesDebug: snapshot collection failed: %s",error.what());
+      RecordGloveDiagnostic("diagnostic_error",{{"operation",gloveOperation},{"message",error.what()}});
+    }
+    lastError=savedError;diagnosticNext=Clock::now()+std::chrono::seconds(1);
+    if (!force && diagnosticSamples && --diagnosticSamples==0)
+      RecordGloveDiagnostic("sampling_window_complete",{{"operation",gloveOperation}});
+  }
+  std::string GloveVisualDescription(uintptr_t pawn,uintptr_t system,const SDK::OffsetSet &o) {
+    GloveVisualState visual;
+    const auto captured=CaptureGloveVisual(*this,pawn,system,o,visual);
+    if (captured==GloveVisualResult::Missing) return "Visual glove entity is absent.";
+    if (captured==GloveVisualResult::Unavailable) return "Visual glove entity/model capture is unavailable.";
+    return "Visual entity handle="+std::to_string(visual.handle)+" model="+visual.model;
+  }
   void TickGloves(const SDK::OffsetSet &o,const SkinsConfig &config) {
-    if (!config.gloves.enabled || paused || thread || !process || Clock::now()<gloveNext) return;
+    if constexpr(kCosmeticDiagnosticsOnly) {
+      SampleGloveDiagnostics(o,config);return;
+    }
+    if (Clock::now()<gloveNext) return;
     gloveNext=Clock::now()+std::chrono::milliseconds(250);
+    if (!config.gloves.enabled) { GlovePhase("Disabled in the current loadout.");return; }
+    if (paused) { GlovePhase("Cosmetic controller paused; see the preceding error.");return; }
+    if (thread) { GlovePhase("Waiting for the pending cosmetic callback.");return; }
+    if (!process) { GlovePhase("Waiting for the cosmetic process binding.");return; }
+    SampleGloveDiagnostics(o,config);
     if (!HasGloveSchema(o) || o.m_EconGloves!=0x17A0 || o.m_bNeedToReApplyGloves!=0x179D ||
         o.m_bInitialized!=0x1E8 || o.m_iItemIDLow!=0x1D4 || o.m_iEntityQuality!=0x1BC) {
       Fail("Glove schema does not match the inspected client profile.");return;
@@ -572,24 +784,49 @@ struct ButterflyModel::Impl final : SkinMemory {
     if (!ReadValue(pawnAddress,pawn) || !ReadValue(client+o.dwEntityList,system)) {
       Fail("Cannot read the glove inventory roots.");return;
     }
-    if (!pawn || !system) return;
+    if (!pawn || !system) { GlovePhase("Waiting for the local pawn and entity system.");return; }
     GloveCapture capture;
     const auto captured=CaptureGloves(*this,pawn,o,capture);
-    if (captured==GloveCaptureResult::Inactive) return;
+    if (captured==GloveCaptureResult::Inactive) { GlovePhase("Waiting for a living T/CT pawn.");return; }
     if (captured!=GloveCaptureResult::Captured) { Fail("Cannot capture the player's glove item.");return; }
+    uintptr_t visualOwner=0;
+    if (!ReadValue(pawn+kGloveVisualStateOffset+kGloveVisualOwnerOffset,visualOwner) || visualOwner!=pawn) {
+      Fail("Native glove visual-state owner does not match the captured pawn.");return;
+    }
     const auto &selection=config.gloves;
     const auto &old=lastGloveConfig;
-    if (glovePawn!=pawn || lastGloveDefinition!=config.gloveDefinition || old.paintKit!=selection.paintKit ||
+    std::string agentModel;
+    if (!ReadPawnModel(pawn,o,agentModel)) { GlovePhase("Waiting for a stable player model.");return; }
+    if (glovePawn!=pawn || gloveTeam!=capture.team || gloveAgentModel!=agentModel ||
+        lastGloveDefinition!=config.gloveDefinition || old.paintKit!=selection.paintKit ||
         old.seed!=selection.seed || old.wear!=selection.wear) {
-      glovePawn=pawn;lastGloveDefinition=config.gloveDefinition;lastGloveConfig=selection;gloveAttempts=0;
+      glovePawn=pawn;gloveTeam=capture.team;gloveAgentModel=agentModel;
+      lastGloveDefinition=config.gloveDefinition;lastGloveConfig=selection;gloveAttempts=0;gloveRefreshPending=false;
     }
-    const auto match=InspectGloveState(*this,capture,o,config.gloveDefinition,selection);
-    if (match==EconMatch::Match) return;
-    if (match==EconMatch::Unavailable) { Fail("Glove attribute capture is incomplete.");return; }
+    std::string diagnostic;
+    const auto match=InspectGloveState(*this,capture,o,config.gloveDefinition,selection,&diagnostic);
+    // Apply/Retry, a new process or a changed selection must request refresh
+    // once even when item attributes survived an earlier overlay session.
+    if (match==EconMatch::Match && gloveAttempts>0 && !gloveRefreshPending) {
+      GloveVisualState visual;
+      const auto capturedVisual=CaptureGloveVisual(*this,pawn,system,o,visual);
+      if (capturedVisual!=GloveVisualResult::Missing) {
+        GlovePhase(capturedVisual==GloveVisualResult::Captured?
+            "Item attributes match; visual handle="+std::to_string(visual.handle)+" model="+visual.model+
+                "; visible rendering is not verified.":
+            "Item attributes match; visual actor/model capture is unavailable; visible rendering is not verified.");
+        return;
+      }
+      // The game can remove the model after the callback (networked bodygroup
+      // replacement). Reacquire it within the same three-attempt budget.
+      gloveRefreshPending=true;
+      GlovePhase("The visual glove entity disappeared; requesting a bounded native refresh.");
+    }
+    if (match==EconMatch::Unavailable) { Fail("Glove attribute capture is incomplete: "+diagnostic);return; }
     if (gloveAttempts>=3) { Fail("The game keeps replacing glove state; automatic reapplication stopped.");return; }
     WeaponInventory inventory;
     const auto inventoryState=CaptureWeaponInventory(*this,pawn,system,o,inventory);
-    if (inventoryState==WeaponInventoryResult::Empty) return;
+    if (inventoryState==WeaponInventoryResult::Empty) { GlovePhase("Waiting for an owned weapon to guard the callback.");return; }
     if (inventoryState!=WeaponInventoryResult::Captured) { Fail("Cannot capture the glove operation's inventory guard.");return; }
     const auto &anchor=inventory.weapons.front();uint16_t definition=0;
     if (!ReadValue(anchor.weapon+o.m_AttributeManager+o.m_Item+o.m_iItemDefinitionIndex,definition)) {
@@ -597,14 +834,27 @@ struct ButterflyModel::Impl final : SkinMemory {
     }
     const auto guards=Guards(pawn,inventory.services,inventory.array,anchor.slot,anchor.identity,anchor.weapon,anchor.handle,definition,system,o);
     pendingGloves=capture;pendingOffsets=o;pendingGloveDefinition=config.gloveDefinition;pendingGloveConfig=selection;
-    const auto operation=Detail::BuildGloveProgram(capture,o,config.gloveDefinition,selection,setAttribute,attributeNames);
-    if (Dispatch(operation,guards,Kind::Gloves)) ++gloveAttempts;
+    ArmGloveDiagnostics("glove_dispatch");SampleGloveDiagnostics(o,config,true);
+    RecordGloveDiagnostic("dispatch_request",{{"operation",gloveOperation},{"attempt",gloveAttempts+1},
+        {"reason",match==EconMatch::Match?"explicit_refresh":diagnostic},{"world_glove_updater",true},
+        {"default_glove_bodygroup_update",true},{"agent_model",agentModel},{"team",capture.team},
+        {"first_person_refresh_verified",false}});
+    const auto operation=Detail::BuildGloveProgram(capture,o,config.gloveDefinition,selection,setAttribute,attributeNames,
+        updateGloves,setDefaultGloves,showsDefaultGloves);
+    Utils::Logger::Info("Gloves: dispatch attempt=%u definition=%d captured_definition=%u initialized=%u refresh_flag=%u paint=%d seed=%d wear=%.9g reason=%s",
+        gloveAttempts+1,config.gloveDefinition,unsigned(capture.definition),unsigned(capture.initialized),unsigned(capture.refresh),
+        selection.paintKit,selection.seed,double(selection.wear),
+        match==EconMatch::Match?"Explicit refresh of matching item":diagnostic.c_str());
+    if (Dispatch(operation,guards,Kind::Gloves)) {
+      ++gloveAttempts;
+      GlovePhase("Callback queued; waiting for completion readback.");
+    }
   }
 };
 
 ButterflyModel::ButterflyModel() : impl_(std::make_unique<Impl>()) {}
 ButterflyModel::~ButterflyModel() = default;
-void ButterflyModel::Tick(const Core::GameSnapshot &game,const SDK::OffsetSet &o,bool enabled,bool retry,bool paintEnabled,
+void ButterflyModel::Tick(const Core::GameSnapshot &game,const SDK::OffsetSet &o,bool enabled,CosmeticRefresh retry,bool paintEnabled,
     uint16_t knifeDefinition, bool agentsEnabled, bool glovesEnabled) {
   impl_->Tick(game,o,enabled,retry,paintEnabled,knifeDefinition,agentsEnabled,glovesEnabled);
 }
@@ -615,5 +865,6 @@ void ButterflyModel::Stop() {
   impl_->Poll(); impl_->Close();
   if (!impl_->thread) PublishStatus("Cosmetic updates are disabled. Existing changes last until the game recreates the item or player.");
 }
-std::string ButterflyModel::Status() { std::lock_guard lock(g_statusMutex); return g_status; }
+CosmeticUpdateStatus ButterflyModel::Status() { std::lock_guard lock(g_statusMutex); return g_status; }
+bool ButterflyModel::DiagnosticsOnly() { return kCosmeticDiagnosticsOnly; }
 } // namespace Features

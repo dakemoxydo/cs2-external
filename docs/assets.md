@@ -8,9 +8,13 @@
 | `assets/player_preview/` | Chams and player menu previews | Local GLB/catalog pack |
 | `assets/maps/` | Occlusion, grenade prediction and bullet surfaces | Local physics GLB pack |
 | `assets/skin_preview/` | Retained `--self-test-skins` artistic preview | Optional local GLBs |
-| `assets/launcher/`, font asset | Launcher and interface | Background tracked; font local |
+| `assets/launcher/`, `assets/fonts/` | Launcher and interface | Background and Ubuntu tracked; original CyGrotesk OTF local |
 
 Keep the normal installed application at `build/Release/` for compatibility.
+The interface uses CyGrotesk Grand Dark for headings/navigation and Ubuntu
+Regular for body text; see [typography rules](menu-layout.md#typography-rules).
+Ship `Ubuntu-Regular.ttf`, `UFL.txt`, `COPYRIGHT.txt` and the existing
+`CyGroteskGrand-Dark.otf` together in the installed `fonts/` directory.
 Profiles and offset caches beside that executable are persistent state. Use
 `cmake --install build --config Release --prefix build/Release` to refresh it.
 An optional separate distribution can use `--prefix dist`; moving/deleting the

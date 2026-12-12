@@ -39,9 +39,9 @@ const char *KeyLabel(int key, char (&buffer)[12]) {
   case VK_MBUTTON: return "MMB";
   case VK_XBUTTON1: return "Mouse 4";
   case VK_XBUTTON2: return "Mouse 5";
-  case VK_LSHIFT: case VK_RSHIFT: return "Shift";
-  case VK_LCONTROL: case VK_RCONTROL: return "Ctrl";
-  case VK_LMENU: case VK_RMENU: return "Alt";
+  case VK_SHIFT: case VK_LSHIFT: case VK_RSHIFT: return "Shift";
+  case VK_CONTROL: case VK_LCONTROL: case VK_RCONTROL: return "Ctrl";
+  case VK_MENU: case VK_LMENU: case VK_RMENU: return "Alt";
   case VK_INSERT: return "Insert";
   case VK_END: return "End";
   case VK_HOME: return "Home";
@@ -89,11 +89,6 @@ void DrawIcon(ImDrawList &draw, Icon icon, ImVec2 center, ImU32 color) {
     draw.AddQuad(point(0, -7), point(8, -2), point(0, 3), point(-8, -2), color, stroke);
     draw.AddPolyline(std::array{point(-8, 2), point(0, 7), point(8, 2)}.data(), 3, color, 0, stroke);
     break;
-  case Icon::World:
-    draw.AddCircle(center, Px(7), color, 24, stroke);
-    draw.AddEllipse(center, {Px(3.2f), Px(7)}, color, 0.0f, 20, stroke);
-    draw.AddLine(point(-7, 0), point(7, 0), color, stroke);
-    break;
   case Icon::Combat:
     draw.AddCircle(center, Px(5.5f), color, 22, stroke);
     for (const float dir : {-1.0f, 1.0f}) {
@@ -101,13 +96,10 @@ void DrawIcon(ImDrawList &draw, Icon icon, ImVec2 center, ImU32 color) {
       draw.AddLine(point(0, dir * 8), point(0, dir * 3), color, stroke);
     }
     break;
-  case Icon::Tools:
-    for (const float x : {-1.0f, 1.0f}) {
-      for (const float y : {-1.0f, 1.0f}) {
-        draw.AddRect(point(x * 4 - 2.5f, y * 4 - 2.5f), point(x * 4 + 2.5f, y * 4 + 2.5f),
-                     color, Px(1), 0, stroke);
-      }
-    }
+  case Icon::Skins:
+    draw.AddQuad(point(0, -8), point(7, -2), point(0, 8), point(-7, -2), color, stroke);
+    draw.AddLine(point(-7, -2), point(7, -2), color, stroke);
+    draw.AddLine(point(0, -8), point(0, 8), color, stroke);
     break;
   case Icon::Settings:
     for (const float y : {-5.0f, 0.0f, 5.0f}) {
@@ -124,14 +116,14 @@ float ControlRow(const char *label, float minimum, float preferred) {
   const float width = ImGui::GetContentRegionAvail().x;
   const float textWidth = ImGui::CalcTextSize(label).x;
   const float gap = ImGui::GetStyle().ItemSpacing.x;
-  const float inlineWidth = width - textWidth - gap;
+  const float field = std::min(preferred, width * 0.52f);
+  const float labelWidth = width - field - gap;
   ImGui::PushID(label);
-  if (inlineWidth >= minimum) {
-    const float field = std::min(preferred, inlineWidth);
-    const float right = ImGui::GetCursorPosX() + width - field;
+  if (field >= minimum && labelWidth >= textWidth) {
+    const float fieldX = ImGui::GetCursorScreenPos().x + width - field;
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(label);
-    ImGui::SameLine(right);
+    ImGui::SameLine(0.0f, std::max(0.0f, fieldX - ImGui::GetItemRectMax().x));
     ImGui::SetNextItemWidth(field);
     return field;
   }
@@ -139,9 +131,9 @@ float ControlRow(const char *label, float minimum, float preferred) {
   ImGui::PushTextWrapPos(0.0f);
   ImGui::TextUnformatted(label);
   ImGui::PopTextWrapPos();
-  const float field = std::max(1.0f, std::min(preferred, width));
-  ImGui::SetNextItemWidth(field);
-  return field;
+  const float stackedWidth = std::max(1.0f, width);
+  ImGui::SetNextItemWidth(stackedWidth);
+  return stackedWidth;
 }
 
 float FieldWidth() {
@@ -180,6 +172,7 @@ bool Pill(const char *label, bool selected, ImVec2 size, Icon icon) {
   draw.AddRectFilled(min, max, Genesis::Ink(light, 0.075f * hover), radius);
   draw.AddRectFilled(min, max, Genesis::Ink(accent, 0.44f * focus + 0.15f * ImGui::IsItemActive()), radius);
   draw.AddRect(min, max, Genesis::Ink(light, 0.42f * focus + 0.16f * hover), radius);
+  ImGui::RenderNavCursor(ImRect(min, max), id);
   const auto *labelEnd = ImGui::FindRenderedTextEnd(label);
   const ImVec2 textSize = ImGui::CalcTextSize(label, labelEnd);
   const float leading = icon == Icon::None ? Px(6.0f) : Px(35.0f);
@@ -191,7 +184,7 @@ bool Pill(const char *label, bool selected, ImVec2 size, Icon icon) {
              Genesis::Ink(light, 0.78f + 0.22f * focus));
   }
   const auto textColor = ImLerp(style.Colors[ImGuiCol_TextDisabled], style.Colors[ImGuiCol_Text],
-                               std::max(focus, hover));
+                               0.40f + 0.60f * std::max(focus, hover));
   const ImVec2 textPos{icon == Icon::None ? (min.x + max.x - textSize.x * fit) * 0.5f : min.x + leading,
                        centerY - textSize.y * fit * 0.5f};
   draw.AddText(ImGui::GetFont(), ImGui::GetFontSize() * fit, textPos,
@@ -200,7 +193,7 @@ bool Pill(const char *label, bool selected, ImVec2 size, Icon icon) {
 }
 
 bool BeginCard(const char *id) {
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {Px(14.0f), Px(13.0f)});
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {Px(14.0f), Px(14.0f)});
   ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, Px(13.0f));
   const bool visible = ImGui::BeginChild(id, {}, ImGuiChildFlags_Borders |
       ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding |
@@ -212,14 +205,21 @@ bool BeginCard(const char *id) {
 
 void EndCard() { ImGui::EndChild(); }
 
+bool Foldout(const char *title) {
+  ImGui::PushFont(Render::ImGuiManager::GetHeadingFont(), Px(14.0f));
+  const bool expanded = ImGui::CollapsingHeader(title);
+  ImGui::PopFont();
+  return expanded;
+}
+
 void SectionHeader(const char *title, const char *description) {
-  ImGui::PushFont(Render::ImGuiManager::GetMenuFont(), Px(16.0f));
+  ImGui::PushFont(Render::ImGuiManager::GetHeadingFont(), Px(14.0f));
   ImGui::PushTextWrapPos(0.0f);
   ImGui::TextUnformatted(title);
   ImGui::PopTextWrapPos();
   ImGui::PopFont();
   if (description && *description) HelpText(description);
-  ImGui::Spacing();
+  ImGui::Separator();
 }
 
 void HelpText(const char *text) {
@@ -240,10 +240,14 @@ bool ColorRow(const char *label, float *color) {
 }
 
 bool SettingToggle(const char *label, bool *value) {
+  return SettingToggle(label, value, nullptr);
+}
+
+bool SettingToggle(const char *label, bool *value, bool *openOptions) {
   const float width = ImGui::GetContentRegionAvail().x;
-  const float height = Px(33.0f);
+  const float height = Px(30.0f);
   const ImGuiID id = ImGui::GetID(label);
-  const bool pressed = ImGui::InvisibleButton(label, {std::max(1.0f, width), height},
+  const bool pressed = ImGui::InvisibleButton(label, {std::max(1.0f, width - (openOptions ? Px(76) : 0)), height},
                                                ImGuiButtonFlags_EnableNav);
   if (pressed) {
     *value = !*value;
@@ -252,41 +256,78 @@ bool SettingToggle(const char *label, bool *value) {
   if (!ImGui::IsItemVisible()) return pressed;
 
   const auto min = ImGui::GetItemRectMin();
-  const auto max = ImGui::GetItemRectMax();
+  const ImVec2 max{min.x + width, min.y + height};
   const auto &style = ImGui::GetStyle();
   const auto light = style.Colors[ImGuiCol_NavHighlight];
   const float amount = Animate(id ^ 0x9085BF60, *value);
   const float hover = Animate(id ^ 0xD4D0FCF3, ImGui::IsItemHovered());
   auto &draw = *ImGui::GetWindowDrawList();
-  draw.AddRectFilled(min, max, Genesis::Ink(light, hover * 0.09f), Px(9.0f));
+  draw.AddRectFilled(min, max, Genesis::Ink(light, hover * 0.07f), Px(4.0f));
+  ImGui::RenderNavCursor(ImRect(min, max), id);
 
   const float centerY = (min.y + max.y) * 0.5f;
-  const float radius = Px(10.0f);
+  const float radius = Px(8.0f);
   const ImVec2 trackMax{max.x - Px(5.0f), centerY + radius};
-  const ImVec2 trackMin{trackMax.x - Px(38.0f), centerY - radius};
+  const ImVec2 trackMin{trackMax.x - Px(30.0f), centerY - radius};
   const auto off = Genesis::Alpha(light, 0.12f);
   const auto on = style.Colors[ImGuiCol_ButtonActive];
   draw.AddRectFilled(trackMin, trackMax, ImGui::GetColorU32(ImLerp(off, on, amount)), radius);
   draw.AddRect(trackMin, trackMax, Genesis::Ink(light, 0.31f + 0.18f * amount), radius);
   draw.AddCircleFilled({ImLerp(trackMin.x + radius, trackMax.x - radius, amount), centerY},
-                       Px(6.0f), ImGui::GetColorU32(ImGuiCol_Text));
+                       Px(5.0f), ImGui::GetColorU32(ImGuiCol_Text));
 
   const float textY = centerY - ImGui::GetFontSize() * 0.5f;
-  const float stateX = trackMin.x - Px(9.0f) - ImGui::CalcTextSize("Off").x;
   const ImVec2 labelPos{min.x + Px(4.0f), textY};
   const auto labelEnd = ImGui::FindRenderedTextEnd(label);
   const auto labelSize = ImGui::CalcTextSize(label, labelEnd);
-  const bool showState = stateX > labelPos.x + labelSize.x + Px(7.0f);
-  if (showState) {
-    draw.AddText({stateX, textY}, ImGui::GetColorU32(*value ? ImGuiCol_Text : ImGuiCol_TextDisabled),
-                 *value ? "On" : "Off");
-  }
-  const float labelRight = (showState ? stateX : trackMin.x) - Px(7.0f);
+  const float labelRight = (openOptions ? trackMin.x - Px(42) : trackMin.x) - Px(7.0f);
   ImGui::RenderTextEllipsis(&draw, labelPos, {labelRight, max.y}, labelRight, label, labelEnd, &labelSize);
   if (labelPos.x + labelSize.x > labelRight) ImGui::SetItemTooltip("%.*s",
       static_cast<int>(labelEnd - label), label);
+  if (openOptions) {
+    ImGui::PushID(label);
+    ImGui::SameLine(0, 0);
+    const ImVec2 optionsPos{trackMin.x - Px(38), min.y};
+    ImGui::SetCursorScreenPos(optionsPos);
+    if (ImGui::InvisibleButton("##Options", {Px(30), height}, ImGuiButtonFlags_EnableNav))
+      ImGui::OpenPopup(label);
+    ImGui::RenderNavCursor(ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()), ImGui::GetItemID());
+    const auto dots = ImGui::GetColorU32(ImGui::IsItemHovered() ? ImGuiCol_Text : ImGuiCol_TextDisabled);
+    for (int i = 0; i < 3; ++i)
+      draw.AddCircleFilled({optionsPos.x + Px(8 + i * 6.0f), centerY}, Px(1.2f), dots);
+    ImGui::SetItemTooltip("Configure %s", label);
+    *openOptions = ImGui::IsPopupOpen(label);
+    ImGui::SameLine(0, Px(8));
+    ImGui::SetCursorScreenPos({trackMin.x - Px(3), min.y});
+    if (ImGui::InvisibleButton("##Switch", {Px(38), height}, ImGuiButtonFlags_EnableNav)) {
+      *value = !*value;
+      ImGui::MarkItemEdited(id);
+      ImGui::PopID();
+      return true;
+    }
+    ImGui::RenderNavCursor(ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()), ImGui::GetItemID());
+    ImGui::PopID();
+  }
   return pressed;
 }
+
+bool BeginOptions(const char *label, float width) {
+  ImGui::PushID(label);
+  const ImGuiID popup = ImGui::GetID(label);
+  ImGui::PopID();
+  const auto display = ImGui::GetIO().DisplaySize;
+  const float popupWidth = std::max(Px(180), std::min(Px(width), display.x - Px(32)));
+  ImGui::SetNextWindowSizeConstraints({popupWidth, 0}, {popupWidth, std::max(Px(100), display.y - Px(48))});
+  const bool visible = ImGui::BeginPopupEx(popup, ImGuiWindowFlags_AlwaysAutoResize |
+      ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoSavedSettings);
+  if (visible) {
+    SectionHeader(label);
+    if (ImGui::IsWindowAppearing()) CancelHotkeyCapture();
+  }
+  return visible;
+}
+
+void EndOptions() { ImGui::EndPopup(); }
 
 bool SettingHotkey(const char *label, int &key) {
   const ImGuiID id = ImGui::GetID(label);
@@ -328,17 +369,26 @@ bool SettingHotkey(const char *label, int &key) {
 }
 
 void CancelHotkeyCapture() { s_listeningId = 0; }
+bool IsCapturingHotkey() { return s_listeningId != 0; }
 
 bool SliderFloat(const char *label, float *value, float min, float max, const char *format) {
   ControlRow(label, Px(94.0f), FieldWidth());
-  const bool changed = ImGui::SliderFloat("##Value", value, min, max, format);
+  const bool changed = ImGui::SliderFloat("##Value", value, min, max, format, ImGuiSliderFlags_AlwaysClamp);
   ImGui::PopID();
   return changed;
 }
 
 bool SliderInt(const char *label, int *value, int min, int max, const char *format) {
   ControlRow(label, Px(94.0f), FieldWidth());
-  const bool changed = ImGui::SliderInt("##Value", value, min, max, format);
+  const bool changed = ImGui::SliderInt("##Value", value, min, max, format, ImGuiSliderFlags_AlwaysClamp);
+  ImGui::PopID();
+  return changed;
+}
+
+bool RangeInt(const char *label, int *low, int *high, int min, int max, const char *format) {
+  ControlRow(label, Px(144.0f), std::max(Px(150.0f), FieldWidth()));
+  const bool changed = ImGui::DragIntRange2("##Range", low, high, 1.0f, min, max,
+      format, format, ImGuiSliderFlags_AlwaysClamp);
   ImGui::PopID();
   return changed;
 }

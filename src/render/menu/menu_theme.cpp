@@ -5,12 +5,12 @@ namespace Render {
 void ConfigureMenuStyle(float scale) {
   auto &style = ImGui::GetStyle();
   style = ImGuiStyle{};
-  style.WindowPadding = {15.0f, 14.0f};
-  style.FramePadding = {12.0f, 8.0f};
+  style.WindowPadding = {16.0f, 16.0f};
+  style.FramePadding = {10.0f, 6.0f};
   style.CellPadding = {0.0f, 0.0f};
-  style.ItemSpacing = {12.0f, 8.0f};
+  style.ItemSpacing = {12.0f, 7.0f};
   style.ItemInnerSpacing = {8.0f, 6.0f};
-  style.ScrollbarSize = 9.0f;
+  style.ScrollbarSize = 11.0f;
   style.GrabMinSize = 14.0f;
   style.WindowMinSize = {1.0f, 1.0f};
 
@@ -37,7 +37,7 @@ void ApplyMenuTheme(const Genesis::Palette &palette) {
   colors[ImGuiCol_TextDisabled] = {0.76f, 0.80f, 0.89f, 1.00f};
   colors[ImGuiCol_WindowBg] = shade;
   colors[ImGuiCol_ChildBg] = Alpha(light, 0.062f);
-  colors[ImGuiCol_PopupBg] = Alpha(shade, 0.99f);
+  colors[ImGuiCol_PopupBg] = Alpha(shade, 1.0f);
   colors[ImGuiCol_Border] = Alpha(light, 0.22f);
   colors[ImGuiCol_BorderShadow] = {};
   colors[ImGuiCol_FrameBg] = Alpha(shade, 0.58f);

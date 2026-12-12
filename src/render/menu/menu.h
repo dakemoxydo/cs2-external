@@ -8,6 +8,7 @@ public:
   static bool IsOpen();
   static bool NeedsRender();
   static bool ConsumeCloseRequest();
+  static bool HasActivePopup();
   static bool ShouldClose();
   static void Toggle();
 

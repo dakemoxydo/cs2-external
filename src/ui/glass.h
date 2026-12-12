@@ -49,6 +49,11 @@ private:
 std::filesystem::path ExecutableDirectory();
 ImFont *LoadFont(const std::filesystem::path &path, float size);
 ImFont *LoadLauncherFont(const std::filesystem::path &directory);
+struct InterfaceFonts {
+    ImFont *heading = nullptr;
+    ImFont *body = nullptr;
+};
+InterfaceFonts LoadInterfaceFonts(const std::filesystem::path &directory);
 bool AnimationsEnabled();
 ImVec4 Alpha(ImVec4 color, float alpha);
 ImU32 Ink(ImVec4 color, float alpha = 1.0f);

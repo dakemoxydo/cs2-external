@@ -1,11 +1,13 @@
 #include "chrome.h"
 #include "ui/glass.h"
 #include "session.h"
+#include "utils/session_log_path.h"
 #include <backends/imgui_impl_dx11.h>
 #include <backends/imgui_impl_win32.h>
 #include <d3d11.h>
 #include <dwmapi.h>
 #include <imgui.h>
+#include <shellapi.h>
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>
@@ -145,15 +147,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
 
 void LoadFonts(const std::filesystem::path &directory) {
     auto &io = ImGui::GetIO();
-    wchar_t windowsDir[MAX_PATH]{};
-    const UINT length = GetWindowsDirectoryW(windowsDir, MAX_PATH);
-    if (length && length < MAX_PATH) {
-        const auto fontDir = std::filesystem::path(windowsDir) / L"Fonts";
-        s_bodyFont = Genesis::LoadFont(fontDir / L"SegUIVar.ttf", 15.0f);
-        if (!s_bodyFont) s_bodyFont = Genesis::LoadFont(fontDir / L"segoeui.ttf", 15.0f);
-    }
-    io.FontDefault = Genesis::LoadLauncherFont(directory);
-    if (!io.FontDefault) io.FontDefault = s_bodyFont;
+    const auto fonts = Genesis::LoadInterfaceFonts(directory);
+    s_bodyFont = fonts.body;
+    io.FontDefault = fonts.heading;
 }
 
 void Style(float scale) {
@@ -324,7 +320,6 @@ ImU32 StatusColor(Launcher::StatusTone tone, const Palette &palette) {
 void DrawStatusCard(const Launcher::Session &session, Panel card, Page &page,
                     float scale, const Palette &palette) {
     const bool hasDetail = !session.StatusDetail().empty();
-    const bool error = session.Tone() == Launcher::StatusTone::Error;
     auto &draw = *ImGui::GetWindowDrawList();
     draw.AddRectFilled(card.min, card.max, Ink(palette.shade, 0.42f), 18 * scale);
     draw.AddRect(card.min, card.max, Ink(palette.highlight, 0.32f), 18 * scale);
@@ -336,7 +331,7 @@ void DrawStatusCard(const Launcher::Session &session, Panel card, Page &page,
     draw.AddCircleFilled({card.min.x + 20 * scale, titleY + 7 * scale}, 4 * scale,
                          StatusColor(session.Tone(), palette));
     ImGui::SetCursorPos({textX, titleY});
-    ImGui::PushTextWrapPos(error ? debugX - 10 * scale : card.max.x - 12 * scale);
+    ImGui::PushTextWrapPos(debugX - 10 * scale);
     Title(13.0f, session.Status().c_str());
     ImGui::PopTextWrapPos();
 
@@ -350,11 +345,9 @@ void DrawStatusCard(const Launcher::Session &session, Panel card, Page &page,
         ImGui::PopStyleColor();
         ImGui::PopFont();
     }
-    if (error) {
-        ImGui::SetCursorPos({debugX, card.min.y + 9 * scale});
-        if (GlassButton("Debug##OpenLog", {debugWidth, 31 * scale}, false, scale, palette)) {
-            page = Page::Debug;
-        }
+    ImGui::SetCursorPos({debugX, card.min.y + 9 * scale});
+    if (GlassButton("Журнал##OpenLog", {debugWidth, 31 * scale}, false, scale, palette)) {
+        page = Page::Debug;
     }
 }
 
@@ -376,7 +369,10 @@ void DrawOverlayPage(Launcher::Session &session, const std::filesystem::path &pr
     const float button = (statusWidth - 10 * scale) * 0.5f;
     ImGui::SetCursorPos({statusX, top + 234 * scale});
     ImGui::BeginDisabled(session.Running() || closing);
-    if (GlassButton("Запустить", {button, 49 * scale}, true, scale, palette)) session.Start(program);
+    if (GlassButton("Запустить", {button, 49 * scale}, true, scale, palette)) {
+        session.Start(program);
+        page = Page::Debug;
+    }
     ImGui::EndDisabled();
     ImGui::SameLine(0, 10 * scale);
     ImGui::BeginDisabled(!session.Running() || session.Stopping());
@@ -390,7 +386,8 @@ void DrawOverlayPage(Launcher::Session &session, const std::filesystem::path &pr
     }
 }
 
-void DrawDebugPage(const Launcher::Session &session, Panel panel,
+void DrawDebugPage(Launcher::Session &session, const std::filesystem::path &program,
+                   bool closing, HWND window, Panel panel,
                    float scale, const Palette &palette) {
     const auto &log = session.Log();
     const float x = panel.min.x + 19 * scale;
@@ -413,13 +410,28 @@ void DrawDebugPage(const Launcher::Session &session, Panel panel,
         ImGui::TextDisabled("PID %lu", session.Pid());
     }
     const float toolbar = std::max(panel.min.y + 119 * scale, ImGui::GetCursorPosY() + 8 * scale);
-    ImGui::SetCursorPos({x, toolbar + 6 * scale});
-    ImGui::TextDisabled("Вывод приложения");
-    ImGui::SetCursorPos({panel.max.x - 155 * scale, toolbar});
+    const float buttonGap = 9 * scale;
+    const float buttonWidth = std::min(108 * scale, (panel.Width() - 38 * scale - 2 * buttonGap) / 3);
+    ImGui::SetCursorPos({x, toolbar});
     ImGui::BeginDisabled(log.empty());
-    if (GlassButton("Копировать", {136 * scale, 32 * scale}, false, scale, palette)) {
+    if (GlassButton("Копировать", {buttonWidth, 32 * scale}, false, scale, palette)) {
         ImGui::SetClipboardText(log.c_str());
     }
+    ImGui::SameLine(0, buttonGap);
+    if (GlassButton("Открыть файл", {buttonWidth, 32 * scale}, false, scale, palette)) {
+        const auto path = program.parent_path() / Utils::kSessionLogName;
+        const auto opened = reinterpret_cast<INT_PTR>(
+            ShellExecuteW(window, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+        if (opened <= 32) ImGui::OpenPopup("LogOpenError");
+    }
+    ImGui::EndDisabled();
+    if (ImGui::BeginPopup("LogOpenError")) {
+        ImGui::TextUnformatted("Не удалось открыть файл журнала.");
+        ImGui::EndPopup();
+    }
+    ImGui::SameLine(0, buttonGap);
+    ImGui::BeginDisabled(!session.Running() || session.Stopping() || closing);
+    if (GlassButton("Выгрузить", {buttonWidth, 32 * scale}, false, scale, palette)) session.Stop();
     ImGui::EndDisabled();
     const float logY = std::min(toolbar + 42 * scale, panel.max.y - 64 * scale);
     ImGui::SetCursorPos({x, logY});
@@ -435,7 +447,9 @@ void DrawDebugPage(const Launcher::Session &session, Panel panel,
             Title(12.0f, empty);
             ImGui::PopTextWrapPos();
         } else {
-            Title(12.0f, log.c_str());
+            ImGui::PushFont(s_bodyFont, 13.0f);
+            ImGui::TextUnformatted(log.data(), log.data() + log.size());
+            ImGui::PopFont();
         }
         if (atEnd) ImGui::SetScrollHereY(1.0f);
     }
@@ -506,7 +520,7 @@ void DrawUi(Launcher::Session &session, const std::filesystem::path &program,
         page = Page::Overlay;
     }
     ImGui::SetCursorPos({navX, side.min.y + 124 * scale});
-    if (GlassButton("Debug", {navWidth, 40 * scale}, page == Page::Debug, scale, palette)) {
+    if (GlassButton("Журнал", {navWidth, 40 * scale}, page == Page::Debug, scale, palette)) {
         page = Page::Debug;
     }
     DrawThemeButton(side, appearance, palette, scale);
@@ -515,7 +529,7 @@ void DrawUi(Launcher::Session &session, const std::filesystem::path &program,
         DrawOverlayPage(session, program, work, compact, closing, page, scale, palette);
         break;
     case Page::Debug:
-        DrawDebugPage(session, work, scale, palette);
+        DrawDebugPage(session, program, closing, window, work, scale, palette);
         break;
     }
     ImGui::End();
@@ -576,6 +590,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     auto &appearance = Genesis::SharedAppearance();
     theme.Select(appearance.Selected(), Clock::now(), false);
     Launcher::Session session;
+    session.LoadLastLog(program);
     Page page = Page::Overlay;
     bool redraw = true;
     float appliedScale = 0.0f;

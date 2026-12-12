@@ -28,6 +28,7 @@ struct PreviewFinish {
 };
 
 enum class PreviewLayout { Portrait, Landscape };
+enum class PreviewMotion { Still, Idle, LookAround };
 
 class ModelPreview {
 public:
@@ -41,6 +42,8 @@ public:
   void Select(std::filesystem::path filename);
   void ResetOrbit();
   void Reset();
+  void SetMotion(PreviewMotion motion);
+  void DrawSkeleton(ImDrawList &draw, ImVec2 min, ImVec2 max, const float (&color)[4], bool outline) const;
 
 private:
   struct Impl;
@@ -48,6 +51,7 @@ private:
   PreviewLayout layout_;
   std::unique_ptr<Impl> impl_;
   float yaw_ = 0.0f;
+  PreviewMotion motion_ = PreviewMotion::Still;
 };
 
 } // namespace Render

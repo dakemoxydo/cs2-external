@@ -19,6 +19,7 @@ public:
     Session &operator=(const Session &) = delete;
 
     bool Start(const std::filesystem::path &program);
+    void LoadLastLog(const std::filesystem::path &program);
     void Stop();
     bool Poll();
 
@@ -47,6 +48,7 @@ private:
     HANDLE job_ = nullptr;
     HANDLE launchLease_ = nullptr;
     HANDLE logReader_ = nullptr;
+    LONGLONG logOffset_ = 0;
     Genesis::OverlayPhaseChannel phaseChannel_;
     Genesis::OverlayPhase phase_ = Genesis::OverlayPhase::Starting;
     DWORD pid_ = 0;

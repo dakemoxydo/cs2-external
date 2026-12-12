@@ -1,10 +1,12 @@
 #include "session.h"
+#include "utils/session_log_path.h"
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
 #include <memory>
 #include <objbase.h>
+#include <string_view>
 #include <tlhelp32.h>
 #include <utility>
 #include <vector>
@@ -19,6 +21,16 @@ struct CloseLocalHandle {
 using LocalHandle = std::unique_ptr<void, CloseLocalHandle>;
 
 constexpr DWORD kImagePathCapacity = 32768;
+constexpr LONGLONG kLogHistory = 512 * 1024;
+constexpr DWORD kLogReaderShare = FILE_SHARE_READ | FILE_SHARE_WRITE;
+
+size_t LogTailStart(std::string_view text, size_t minimum) {
+    const auto newline = text.find('\n', minimum);
+    if (newline != std::string_view::npos) return newline + 1;
+    while (minimum < text.size() && (static_cast<unsigned char>(text[minimum]) & 0xC0) == 0x80)
+        ++minimum;
+    return minimum;
+}
 
 DWORD ResolveProgramPath(const std::filesystem::path &program, std::wstring &path) {
     const HANDLE file = CreateFileW(program.c_str(), FILE_READ_ATTRIBUTES,
@@ -157,11 +169,6 @@ DWORD SpawnInJob(const std::filesystem::path &program, std::wstring &command,
 } // namespace
 
 Session::~Session() {
-    // The UI can no longer consume logs. Close the reader so shutdown writes cannot block.
-    if (logReader_) {
-        CloseHandle(logReader_);
-        logReader_ = nullptr;
-    }
     if (Running()) {
         SetEvent(stopEvent_);
         WaitForSingleObject(process_, kShutdownTimeoutMs);
@@ -169,12 +176,25 @@ Session::~Session() {
     Release();
 }
 
+void Session::LoadLastLog(const std::filesystem::path &program) {
+    if (Running()) return;
+    const auto path = program.parent_path() / Utils::kSessionLogName;
+    const HANDLE reader = CreateFileW(path.c_str(), GENERIC_READ, kLogReaderShare,
+                                     nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (reader == INVALID_HANDLE_VALUE) return;
+    log_.clear();
+    logOffset_ = 0;
+    logReader_ = reader;
+    ReadLog();
+    CloseHandle(logReader_);
+    logReader_ = nullptr;
+}
+
 bool Session::Start(const std::filesystem::path &program) {
     Poll();
     if (Running()) {
         return false;
     }
-    log_.clear();
     phase_ = Genesis::OverlayPhase::Starting;
 
     std::wstring imagePath;
@@ -233,19 +253,23 @@ bool Session::Start(const std::filesystem::path &program) {
     }
 
     SECURITY_ATTRIBUTES inheritable{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
-    HANDLE reader = nullptr, writer = nullptr;
-    if (!CreatePipe(&reader, &writer, &inheritable, 64 * 1024)) {
-        Error("Не удалось создать журнал сеанса", GetLastError());
+    const auto logPath = program.parent_path() / Utils::kSessionLogName;
+    const HANDLE writer = CreateFileW(logPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ,
+                                     &inheritable, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (writer == INVALID_HANDLE_VALUE) {
+        Error("Не удалось открыть журнал сеанса для записи", GetLastError());
+        Release();
+        return false;
+    }
+    LocalHandle logOutput(writer);
+    const HANDLE reader = CreateFileW(logPath.c_str(), GENERIC_READ, kLogReaderShare,
+                                     nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (reader == INVALID_HANDLE_VALUE) {
+        Error("Не удалось открыть журнал сеанса для чтения", GetLastError());
         Release();
         return false;
     }
     logReader_ = reader;
-    LocalHandle logOutput(writer);
-    if (!SetHandleInformation(reader, HANDLE_FLAG_INHERIT, 0)) {
-        Error("Не удалось настроить журнал сеанса", GetLastError());
-        Release();
-        return false;
-    }
     const HANDLE input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                                      &inheritable, OPEN_EXISTING, 0, nullptr);
     if (input == INVALID_HANDLE_VALUE) {
@@ -265,9 +289,33 @@ bool Session::Start(const std::filesystem::path &program) {
         Release();
         return false;
     }
-    logOutput.reset();
     process_ = process.hProcess;
     pid_ = process.dwProcessId;
+    // Both child streams share the writer. Truncate only after the new
+    // process exists and before its first output.
+    if (!SetEndOfFile(logOutput.get())) {
+        const DWORD error = GetLastError();
+        CloseHandle(process.hThread);
+        Error("Не удалось начать новый журнал сеанса", error);
+        Release();
+        return false;
+    }
+    log_.clear();
+    logOffset_ = 0;
+    if (stopped) {
+        const auto line = "[Genesis] Закрыто старых процессов: " + std::to_string(stopped) + "\r\n";
+        const auto length = static_cast<DWORD>(line.size());
+        DWORD written = 0;
+        const BOOL saved = WriteFile(logOutput.get(), line.data(), length, &written, nullptr);
+        if (!saved || written != length) {
+            const DWORD error = saved ? ERROR_WRITE_FAULT : GetLastError();
+            CloseHandle(process.hThread);
+            Error("Не удалось записать начало журнала сеанса", error);
+            Release();
+            return false;
+        }
+    }
+    logOutput.reset();
     const DWORD resumed = ResumeThread(process.hThread);
     const DWORD resumeError = resumed == static_cast<DWORD>(-1) ? GetLastError() : ERROR_SUCCESS;
     CloseHandle(process.hThread);
@@ -277,9 +325,6 @@ bool Session::Start(const std::filesystem::path &program) {
         return false;
     }
     SetStatus(StatusTone::Pending, "Запускаем оверлей…");
-    if (stopped) {
-        log_ = "[Genesis] Закрыто старых процессов: " + std::to_string(stopped) + "\n";
-    }
     return true;
 }
 
@@ -396,34 +441,26 @@ void Session::SetPhaseStatus(Genesis::OverlayPhase phase) {
 
 bool Session::ReadLog() {
     if (!logReader_) return false;
-    constexpr DWORD readBudget = 128 * 1024;
-    constexpr size_t historyLimit = 64 * 1024;
-    char buffer[4096];
-    DWORD total = 0;
-    while (total < readBudget) {
-        DWORD available = 0;
-        if (!PeekNamedPipe(logReader_, nullptr, 0, nullptr, &available, nullptr) || !available) {
-            break;
-        }
-        DWORD read = 0;
-        const DWORD size = std::min({available, static_cast<DWORD>(sizeof(buffer)), readBudget - total});
-        if (!ReadFile(logReader_, buffer, size, &read, nullptr) || !read) break;
-        log_.append(buffer, read);
-        total += read;
-    }
-    if (log_.size() > historyLimit) {
-        size_t start = log_.size() - historyLimit;
-        const auto newline = log_.find('\n', start);
-        if (newline != std::string::npos) {
-            start = newline + 1;
-        } else {
-            while (start < log_.size() && (static_cast<unsigned char>(log_[start]) & 0xC0) == 0x80) {
-                ++start;
-            }
-        }
-        log_.erase(0, start);
-    }
-    return total != 0;
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(logReader_, &size) || size.QuadPart == logOffset_) return false;
+    const LONGLONG offset = size.QuadPart < logOffset_ ? 0 : logOffset_;
+    const LONGLONG start = std::max(offset, size.QuadPart - kLogHistory);
+    LARGE_INTEGER position{};
+    position.QuadPart = start;
+    if (!SetFilePointerEx(logReader_, position, nullptr, FILE_BEGIN)) return false;
+
+    std::string added(static_cast<size_t>(size.QuadPart - start), '\0');
+    DWORD read = 0;
+    if (!added.empty() &&
+        !ReadFile(logReader_, added.data(), static_cast<DWORD>(added.size()), &read, nullptr))
+        return false;
+    added.resize(read);
+    if (start != logOffset_) log_.clear();
+    log_.append(added, start > offset ? LogTailStart(added, 0) : 0, std::string::npos);
+    logOffset_ = start + read;
+    if (log_.size() > static_cast<size_t>(kLogHistory))
+        log_.erase(0, LogTailStart(log_, log_.size() - static_cast<size_t>(kLogHistory)));
+    return true;
 }
 
 void Session::Release() {
@@ -448,6 +485,7 @@ void Session::Release() {
         CloseHandle(logReader_);
         logReader_ = nullptr;
     }
+    logOffset_ = 0;
     pid_ = 0;
     forced_ = false;
     terminatingJob_ = false;

@@ -213,6 +213,30 @@ ImFont *LoadLauncherFont(const std::filesystem::path &directory) {
     return LoadFont(directory / "fonts" / "CyGroteskGrand-Dark.otf", 14.0f);
 }
 
+InterfaceFonts LoadInterfaceFonts(const std::filesystem::path &directory) {
+    InterfaceFonts fonts;
+    auto location = directory;
+    for (int i = 0; i < 6 && !location.empty(); ++i) {
+        for (const auto &folder : {location / "fonts", location / "assets/fonts"}) {
+            if (!fonts.heading) fonts.heading = LoadFont(folder / "CyGroteskGrand-Dark.otf", 14.0f);
+            if (!fonts.body) fonts.body = LoadFont(folder / "Ubuntu-Regular.ttf", 15.0f);
+        }
+        if (fonts.heading && fonts.body) break;
+        const auto parent = location.parent_path();
+        if (parent == location) break;
+        location = parent;
+    }
+    if (!fonts.body) {
+        std::array<wchar_t, MAX_PATH> windows{};
+        const UINT count = GetWindowsDirectoryW(windows.data(), static_cast<UINT>(windows.size()));
+        if (count && count < windows.size())
+            fonts.body = LoadFont(std::filesystem::path(windows.data()) / L"Fonts/segoeui.ttf", 15.0f);
+        if (!fonts.body) fonts.body = ImGui::GetIO().Fonts->AddFontDefault();
+    }
+    if (!fonts.heading) fonts.heading = fonts.body;
+    return fonts;
+}
+
 bool AnimationsEnabled() {
     BOOL enabled = TRUE;
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0);

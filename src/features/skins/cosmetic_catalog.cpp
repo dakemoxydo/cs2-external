@@ -6,6 +6,7 @@
 #include <fstream>
 #include <stdexcept>
 #include <unordered_set>
+#include <unordered_map>
 #include <windows.h>
 
 namespace Features {
@@ -27,10 +28,11 @@ bool CosmeticCatalog::Load(const std::filesystem::path &path) {
     if (ec || size > 8 * 1024 * 1024) throw std::runtime_error("Catalog missing or larger than 8 MiB");
     std::ifstream stream(path);
     const auto json = nlohmann::json::parse(stream);
-    if (!json.is_object() || json.at("version") != 1 || !json.at("entries").is_array() ||
+    if (!json.is_object() || json.at("version") != 2 || !json.at("entries").is_array() ||
         json.at("entries").size() > 20000) throw std::runtime_error("Unsupported cosmetic catalog");
     std::vector<CosmeticItem> result;
     std::unordered_set<std::string> ids;
+    std::unordered_map<uint64_t,bool> geometry;
     for (const auto &row : json.at("entries")) {
       CosmeticItem item;
       item.id = row.at("id").get<std::string>(); item.name = row.at("name").get<std::string>();
@@ -47,6 +49,11 @@ bool CosmeticCatalog::Load(const std::filesystem::path &path) {
       item.definition = integer("definition", 65535); item.paint = integer("paint", 1000000); item.team = integer("team", 3);
       item.minWear = row.at("min_wear").get<float>(); item.maxWear = row.at("max_wear").get<float>();
       item.statTrak = row.at("stattrak").get<bool>();
+      item.legacyModel = row.at("legacy_model").get<bool>();
+      const auto key=(uint64_t(item.definition)<<32)|uint32_t(item.paint);
+      const auto [existing,inserted]=geometry.emplace(key,item.legacyModel);
+      if (!inserted && existing->second!=item.legacyModel)
+        throw std::runtime_error("Conflicting finish geometry metadata");
       if (item.id.empty() || item.id.size() > 64 || !std::ranges::all_of(item.id, [](unsigned char ch) {
           return std::isalnum(ch) || ch == '-' || ch == '_'; }) || !ids.insert(item.id).second ||
           item.name.empty() || item.name.size() > 256 || item.weapon.size() > 96 || item.collection.size() > 256 ||
@@ -68,6 +75,18 @@ const CosmeticItem *CosmeticCatalog::Agent(int definition, int team) const {
     return item.category == "agents" && item.definition == definition && item.team == team;
   });
   return found == items_.end() ? nullptr : &*found;
+}
+std::optional<bool> CosmeticCatalog::LegacyModel(int definition, int paint) const {
+  const auto found=std::ranges::find_if(items_,[&](const auto &item) {
+    return (item.category=="weapons" || item.category=="knives") && item.definition==definition && item.paint==paint;
+  });
+  if (found!=items_.end()) return found->legacyModel;
+  // An explicit Original reset uses the current firearm body. Unknown painted
+  // finishes remain unavailable rather than guessing their UV layout.
+  if (!paint && std::ranges::any_of(items_,[&](const auto &item) {
+    return item.category=="weapons" && item.definition==definition;
+  })) return false;
+  return std::nullopt;
 }
 std::filesystem::path CosmeticAssetDirectory() {
   wchar_t executable[32768]{};

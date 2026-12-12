@@ -337,12 +337,12 @@ void Esp::Render(const FeatureFrame &frame, Render::DrawList &drawList) {
       continue;
     }
 
-    if (s.frustumCullingEnabled && !player.onScreen) {
+    if (!player.onScreen) {
       if (s.showOffscreen) {
         DrawOffscreenIndicator(drawList, player, viewMatrix, screenWidth,
                                screenHeight, s);
       }
-      continue;
+      if (s.frustumCullingEnabled) continue;
     }
 
     const float *currentBoxColor = player.isTeammate ? s.teamColor : s.boxColor;
